@@ -244,7 +244,18 @@ app.post("/agent/register/prepare", limiter, async (req: Request, res: Response,
 
     if (!wallet?.trim()) { res.status(400).json({ error: "wallet is required" }); return; }
 
-    const agentContractHash = config.contracts.agentRegistry;
+    // config.contracts.agentRegistry throws if AGENT_REGISTRY_HASH is not set.
+    // Catch it here and return a human-readable 503 instead of a 500 stack trace.
+    let agentContractHash: string;
+    try {
+      agentContractHash = config.contracts.agentRegistry;
+    } catch {
+      res.status(503).json({
+        error: "Backend is not configured: AGENT_REGISTRY_HASH environment variable is missing. " +
+               "Set it to the deployed AgentRegistry package hash and restart the server.",
+      });
+      return;
+    }
 
     if (mode === "deactivate") {
       const deployJSON = await buildDeployJSON("deactivate", {}, agentContractHash, wallet, undefined, true);
@@ -293,11 +304,12 @@ app.post("/agent/register/prepare", limiter, async (req: Request, res: Response,
  */
 app.post("/agent/register/submit", limiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { signedDeploy, endpoint, capability, price } = req.body as {
+    const { signedDeploy, endpoint, capability, price, mode } = req.body as {
       signedDeploy: object;
       endpoint?: string;
       capability?: string;
       price?: string;
+      mode?: "register" | "deactivate";
     };
     if (!signedDeploy) { res.status(400).json({ error: "signedDeploy is required" }); return; }
 
@@ -323,21 +335,44 @@ app.post("/agent/register/submit", limiter, async (req: Request, res: Response, 
       console.log(`[Server] Deploy ${result.hash} accepted but not yet finalized — frontend continues with explorer link`);
     }
 
-    // Store agent in local registry so it shows up in GET /agents
-    if (endpoint && capability) {
+    // ── Extract the signing account's public key from the signed object ──
+    // Legacy Deploy: header.account
+    // TransactionV1:  header.initiatorAddr (or header.account on some SDK versions)
+    let accountHash: string | undefined;
+    try {
+      const sdk = await import("casper-js-sdk").then(m => m.default ?? m);
+      const { PublicKey } = sdk;
+      const signed = (signedDeploy as any);
+      const accountHex = signed?.header?.account
+        ?? signed?.header?.initiatorAddr
+        ?? signed?.header?.initiator?.publicKey
+        ?? signed?.payload?.header?.initiatorAddr
+        ?? signed?.payload?.header?.account;
+      if (typeof accountHex === "string" && accountHex.length >= 66) {
+        accountHash = "00" + PublicKey.fromHex(accountHex).accountHash().toHex();
+      }
+    } catch (e) {
+      console.warn(`[Server] Failed to extract account hash from signed deploy: ${e}`);
+    }
+
+    // ── Deactivation: mark the agent inactive in the local store immediately ──
+    if (mode === "deactivate" && accountHash && result.confirmed) {
       try {
-        const sdk = await import("casper-js-sdk").then(m => m.default ?? m);
-        const { PublicKey } = sdk;
-        const signed = (signedDeploy as any);
-        const accountHex = signed?.header?.account;
-        if (accountHex) {
-          const accountHash = "00" + PublicKey.fromHex(accountHex).accountHash().toHex();
-          const priceMotes = price
-            ? String(Math.round(parseFloat(price) * 1e9))
-            : "500000000";
-          const { addAgent } = await import("./agentStore");
-          addAgent(accountHash, endpoint, capability, priceMotes, "on-chain");
-        }
+        const { deactivateAgent } = await import("./agentStore");
+        deactivateAgent(accountHash);
+      } catch (e) {
+        console.warn(`[Server] Failed to deactivate agent locally: ${e}`);
+      }
+    }
+
+    // ── Registration: store agent in local registry so it shows up in GET /agents ──
+    if (mode !== "deactivate" && accountHash && endpoint && capability) {
+      try {
+        const priceMotes = price
+          ? String(Math.round(parseFloat(price) * 1e9))
+          : "500000000";
+        const { addAgent } = await import("./agentStore");
+        addAgent(accountHash, endpoint, capability, priceMotes, "on-chain");
       } catch (e) {
         console.warn(`[Server] Failed to store agent locally: ${e}`);
       }
@@ -348,7 +383,7 @@ app.post("/agent/register/submit", limiter, async (req: Request, res: Response, 
       confirmed:  result.confirmed,
       explorerUrl: `https://testnet.cspr.live/deploy/${result.hash}`,
       message: result.confirmed
-        ? "Agent registered on-chain."
+        ? (mode === "deactivate" ? "Agent removed on-chain." : "Agent registered on-chain.")
         : "Deploy submitted — waiting for on-chain confirmation.",
     });
   } catch (err) { next(err); }
@@ -862,4 +897,31 @@ app.listen(config.port, async () => {
   } catch (err) {
     console.warn(`[GuildNet] Agent seeding failed (non-fatal): ${err}`);
   }
+
+  // ── On-chain agent discovery ───────────────────────────────────────────
+  // Pull the full agent list from AgentRegistry.get_all_agents_data() and
+  // populate the local store. Runs once at startup, then every 5 minutes.
+  // Non-fatal — a chain read failure leaves the existing local cache intact.
+  async function syncFromChain(): Promise<void> {
+    try {
+      const { syncAgentsFromChain } = await import("./agentStore");
+      const { queryContractView }   = await import("./coordinator");
+      const { config: cfg }         = await import("./config");
+      const { synced, total } = await syncAgentsFromChain(
+        queryContractView,
+        cfg.contracts.agentRegistry,
+      );
+      console.log(`[GuildNet] On-chain sync complete: ${synced} new/updated, ${total} total agents`);
+    } catch (err) {
+      console.warn(`[GuildNet] On-chain agent sync failed (non-fatal): ${err}`);
+    }
+  }
+
+  // Initial sync — fire immediately but don't block server startup
+  syncFromChain();
+
+  // Periodic refresh every 5 minutes
+  const SYNC_INTERVAL_MS = 5 * 60 * 1000;
+  setInterval(syncFromChain, SYNC_INTERVAL_MS);
+  console.log(`[GuildNet] Agent sync scheduled every ${SYNC_INTERVAL_MS / 60_000} minutes`);
 });

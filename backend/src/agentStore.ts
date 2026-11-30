@@ -68,13 +68,14 @@ function saveLocal(): void {
 }
 
 /**
- * On-chain agent discovery via CSPR.cloud events API.
- * AgentRegistry events (AgentRegistered, ReputationUpdated, AgentDeactivated)
- * are parsed to discover real on-chain agents. The local cache persists across
- * requests and is rebuilt from events on fresh starts.
+ * On-chain agent discovery via AgentRegistry.get_all_agents_data().
  *
- * Coordinator fallback agents (demo=true) are seeded when the store is empty,
- * providing a working system even without on-chain agents.
+ * The contract returns a pipe-delimited string of all registered agents,
+ * which syncAgentsFromChain() parses and upserts here. The local cache
+ * persists across requests; new on-chain registrations are picked up by
+ * the periodic sync (see server.ts).
+ *
+ * Discovery runs at backend startup and every 5 minutes thereafter.
  */
 
 // ── Public API ──────────────────────────────────────────────────────────────
@@ -172,6 +173,24 @@ export function recordAgentFailure(accountHash: string): void {
 }
 
 /**
+ * Mark an agent as inactive in the local store.
+ * Called after a successful on-chain deactivate() transaction so the agent
+ * stops appearing in discovery immediately — without waiting for the next
+ * 5-minute chain sync cycle.
+ */
+export function deactivateAgent(accountHash: string): void {
+  loadLocal();
+  const agent = agents.get(accountHash);
+  if (agent) {
+    agent.active = false;
+    agent.lastUpdated = new Date().toISOString();
+    agents.set(accountHash, agent);
+    saveLocal();
+    console.log(`[AgentStore] Agent ${accountHash.slice(0, 14)}… marked inactive`);
+  }
+}
+
+/**
  * Submit a user rating (1–5 stars) for an agent.
  * Maintains a running average stored locally (not on-chain).
  */
@@ -195,6 +214,134 @@ export function rateAgent(
   saveLocal();
 
   return { userRating: newRating, userRatingCount: newCount };
+}
+
+/**
+ * Parse the pipe-delimited string returned by AgentRegistry.get_all_agents_data().
+ *
+ * Contract format (one agent per line):
+ *   accountHash|endpoint|capability|price_per_task|active|reputation_score
+ *
+ * Returns an array of partial AgentRecord objects (chain-side fields only).
+ * Local-only fields (tasksFailed, lastUpdated, userRating, userRatingCount)
+ * are NOT set here — they are preserved from the existing store in
+ * syncAgentsFromChain().
+ */
+export function parseAgentsData(raw: string): Array<Omit<AgentRecord, "tasksFailed" | "lastUpdated" | "userRating" | "userRatingCount">> {
+  const results: Array<Omit<AgentRecord, "tasksFailed" | "lastUpdated" | "userRating" | "userRatingCount">> = [];
+
+  const lines = raw.split("\n").map(l => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    const parts = line.split("|");
+    // Expect exactly 6 pipe-separated fields
+    if (parts.length !== 6) {
+      console.warn(`[AgentStore] parseAgentsData: skipping malformed line (${parts.length} fields): ${line.slice(0, 80)}`);
+      continue;
+    }
+
+    const [rawHash, endpoint, capability, priceStr, activeStr, scoreStr] = parts;
+
+    // Normalise account hash — the contract prefixes with "00" already, but
+    // validate the full format before accepting
+    const accountHash = rawHash.trim();
+    if (!ACCOUNT_HASH_RE.test(accountHash)) {
+      console.warn(`[AgentStore] parseAgentsData: invalid account hash "${accountHash.slice(0, 20)}…" — skipping`);
+      continue;
+    }
+
+    const pricePerTask     = priceStr.trim();
+    const active           = activeStr.trim() === "true";
+    const reputationScore  = parseInt(scoreStr.trim(), 10);
+
+    if (!capability.trim()) {
+      console.warn(`[AgentStore] parseAgentsData: empty capability for ${accountHash.slice(0, 14)}… — skipping`);
+      continue;
+    }
+    if (isNaN(reputationScore)) {
+      console.warn(`[AgentStore] parseAgentsData: invalid score "${scoreStr}" for ${accountHash.slice(0, 14)}… — skipping`);
+      continue;
+    }
+
+    results.push({
+      accountHash,
+      endpoint:        endpoint.trim(),
+      capability:      capability.trim(),
+      pricePerTask,
+      active,
+      reputationScore,
+      tasksCompleted:  0,   // will be overridden from local store if present
+      source:          "on-chain",
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Sync the local agent store from AgentRegistry.get_all_agents_data() on-chain.
+ *
+ * Strategy:
+ *   - For each agent returned by the contract, upsert into the local store.
+ *   - If the agent already exists locally, preserve tasksFailed, lastUpdated,
+ *     tasksCompleted, userRating, and userRatingCount (local-only fields).
+ *   - Agents absent from the chain response are NOT removed — they may be
+ *     newly registered agents not yet reflected in the query.
+ *   - On-chain active=false is respected: existing local records are marked
+ *     inactive.
+ *
+ * @param queryContractViewFn — injected so this module stays free of circular
+ *   imports with coordinator.ts (which imports from agentStore.ts).
+ */
+export async function syncAgentsFromChain(
+  queryContractViewFn: (entryPoint: string, contractHash: string) => Promise<string | undefined>,
+  registryContractHash: string,
+): Promise<{ synced: number; total: number }> {
+  loadLocal();
+
+  let raw: string | undefined;
+  try {
+    raw = await queryContractViewFn("get_all_agents_data", registryContractHash);
+  } catch (err) {
+    console.warn(`[AgentStore] syncAgentsFromChain: query failed — ${(err as Error).message}`);
+    return { synced: 0, total: agents.size };
+  }
+
+  if (!raw || !raw.trim()) {
+    console.log("[AgentStore] syncAgentsFromChain: no agents returned from chain (registry may be empty)");
+    return { synced: 0, total: agents.size };
+  }
+
+  const chainRecords = parseAgentsData(raw);
+  let synced = 0;
+
+  for (const chainRec of chainRecords) {
+    const existing = agents.get(chainRec.accountHash);
+
+    agents.set(chainRec.accountHash, {
+      // Chain-authoritative fields
+      accountHash:      chainRec.accountHash,
+      endpoint:         chainRec.endpoint,
+      capability:       chainRec.capability,
+      pricePerTask:     chainRec.pricePerTask,
+      active:           chainRec.active,
+      reputationScore:  chainRec.reputationScore,
+      source:           "on-chain",
+      // Local-only fields: preserve existing values, fall back to defaults
+      tasksCompleted:   existing?.tasksCompleted   ?? 0,
+      tasksFailed:      existing?.tasksFailed       ?? 0,
+      lastUpdated:      existing?.lastUpdated       ?? new Date().toISOString(),
+      userRating:       existing?.userRating,
+      userRatingCount:  existing?.userRatingCount   ?? 0,
+    });
+    synced++;
+  }
+
+  if (synced > 0) {
+    saveLocal();
+    console.log(`[AgentStore] syncAgentsFromChain: upserted ${synced} agent(s) from chain`);
+  }
+
+  return { synced, total: agents.size };
 }
 
 /**

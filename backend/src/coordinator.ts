@@ -86,6 +86,127 @@ export async function queryContractVar(varName: string): Promise<bigint | undefi
   return undefined;
 }
 
+// ── Call a read-only contract entry point and return the string result ────────
+//
+// Casper has no "eth_call" equivalent — a view function call requires a real
+// transaction that pays gas. The coordinator submits the call, waits for
+// finality, then extracts the string return value from the execution result
+// transforms. In Casper 2.0 (Condor), runtime::ret() output appears as a
+// Write transform on a CLString value in the execution effects.
+//
+// Cost: ~1-2 CSPR per call. Called only at startup and on the 5-minute
+// periodic refresh, so total spend is negligible.
+
+export async function queryContractView(
+  entryPoint: string,
+  contractHash: string,
+): Promise<string | undefined> {
+  const sdk = await getSdk();
+  const { RpcClient } = sdk;
+  const { AxiosHandler } = await import("./casperHandler");
+
+  try {
+    const { key, publicKey } = await loadCoordinatorKey();
+    const rpc   = new RpcClient(new AxiosHandler(config.casperNodeRpc));
+    const clean = contractHash.replace("hash-", "");
+
+    // Build a no-arg transaction calling the view entry point
+    const deployJSON = await buildDeployJSON(
+      entryPoint,
+      {},
+      clean,
+      publicKey.toHex(),
+      BigInt(2_000_000_000), // 2 CSPR minimum gas
+    );
+
+    const { Transaction } = sdk;
+    const tx = Transaction.fromJSON(deployJSON);
+    tx.sign(key);
+
+    const { transactionHash } = await withRetry(
+      () => rpc.putTransaction(tx) as Promise<{ transactionHash: { toHex(): string } }>,
+      `queryContractView(${entryPoint})`,
+      3,
+      3000,
+    );
+    const hash = transactionHash.toHex();
+    console.log(`[Coordinator] queryContractView(${entryPoint}) submitted → ${hash}`);
+
+    // Poll for finality, then extract CLString from execution result transforms.
+    // In Casper 2.0, runtime::ret() output is stored as a Write transform on a
+    // CLValue in the execution effects array. We scan all Write transforms for
+    // any CLString value — the first one found is the return value.
+    const MAX_ATTEMPTS  = 60;
+    const POLL_INTERVAL = 4000;
+
+    for (let i = 0; i < MAX_ATTEMPTS; i++) {
+      await new Promise(r => setTimeout(r, POLL_INTERVAL));
+      try {
+        const info = await rpc.getTransactionByTransactionHash(hash) as any;
+        const exec = info?.executionInfo;
+        if (!exec?.blockHeight || exec.blockHeight <= 0 || !exec.executionResult) continue;
+
+        if (exec.executionResult.errorMessage) {
+          console.warn(`[Coordinator] queryContractView(${entryPoint}) failed on-chain: ${exec.executionResult.errorMessage}`);
+          return undefined;
+        }
+
+        // Scan execution effects (transforms) for a CLString Write.
+        // The effects array contains entries like:
+        //   { key: "uref-...", kind: { Write: { clValue: { cl_type: "String", bytes: "..." } } } }
+        // or in some SDK versions:
+        //   { key: ..., kind: { WriteClValue: { type: "String", value: "..." } } }
+        const effects: any[] = exec.executionResult.effects
+          ?? exec.executionResult.transforms
+          ?? [];
+
+        for (const effect of effects) {
+          const write = effect?.kind?.Write ?? effect?.kind?.WriteClValue ?? effect?.transform?.Write;
+          if (!write) continue;
+
+          // Try multiple CLValue shapes emitted by different SDK versions
+          const clv = write?.clValue ?? write?.cl_value ?? write;
+
+          // Shape 1: { cl_type: "String", parsed: "...", bytes: "..." }
+          if (clv?.cl_type === "String" && typeof clv.parsed === "string") {
+            console.log(`[Coordinator] queryContractView(${entryPoint}) → ${clv.parsed.length} chars (via parsed)`);
+            return clv.parsed;
+          }
+
+          // Shape 2: { type: "String", value: "..." }
+          if ((clv?.type === "String" || clv?.clType === "String") && typeof clv?.value === "string") {
+            console.log(`[Coordinator] queryContractView(${entryPoint}) → ${clv.value.length} chars (via value)`);
+            return clv.value;
+          }
+
+          // Shape 3: raw string (some nodes return the value directly)
+          if (typeof write === "string" && write.length > 0) {
+            console.log(`[Coordinator] queryContractView(${entryPoint}) → ${write.length} chars (raw string)`);
+            return write;
+          }
+        }
+
+        // No CLString transform found — the entry point may not return a value,
+        // or the SDK version uses a shape we haven't matched yet.
+        console.warn(`[Coordinator] queryContractView(${entryPoint}) landed at block ${exec.blockHeight} but no CLString transform found in ${effects.length} effects`);
+
+        // Log first few effects for debugging
+        if (effects.length > 0) {
+          console.warn(`[Coordinator]   First effect sample: ${JSON.stringify(effects[0]).slice(0, 200)}`);
+        }
+        return undefined;
+
+      } catch {
+        // Transient RPC error — keep polling
+      }
+    }
+    console.warn(`[Coordinator] queryContractView(${entryPoint}) timed out waiting for confirmation`);
+  } catch (err) {
+    console.warn(`[Coordinator] queryContractView(${entryPoint}) error: ${(err as Error).message}`);
+  }
+  return undefined;
+}
+
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 export interface TaskResult {

@@ -66,13 +66,17 @@ export default function RegisterPage() {
       if (signResult.cancelled) throw new Error("Signing cancelled in wallet");
       if (signResult.error) throw new Error(signResult.error);
 
-      const signedDeploy = signResult.deploy;
-      if (!signedDeploy) throw new Error("No signed deploy returned");
+      // sign() returns .deploy for legacy Deploy format (Casper 1.x)
+      // and .transaction for Casper 2.0 TransactionV1 format.
+      // The prepare route builds a legacy Deploy (legacy: true), so .deploy
+      // is the expected path. .transaction is the fallback for future-proofing.
+      const signedDeploy = signResult.deploy ?? signResult.transaction;
+      if (!signedDeploy) throw new Error("No signed deploy returned — wallet may not support this transaction format");
 
       const submitRes = await fetch(`${BACKEND_URL}/agent/register/submit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ signedDeploy, endpoint, capability: cap, price }),
+        body: JSON.stringify({ signedDeploy, endpoint, capability: cap, price, mode }),
       });
       if (!submitRes.ok) {
         const err = await submitRes.json().catch(() => ({ error: submitRes.statusText }));
