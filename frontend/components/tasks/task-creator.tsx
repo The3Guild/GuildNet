@@ -1,22 +1,61 @@
 "use client";
 
 import { useState } from "react";
-import { Send, Sparkles, Loader2, CheckCircle, ChevronDown, ChevronUp, AlertCircle, Wand2, RefreshCw } from "lucide-react";
-import { CAPABILITIES, BACKEND_URL } from "@/lib/constants";
+import {
+  Send, Sparkles, Loader2, CheckCircle, ChevronDown, ChevronUp,
+  AlertCircle, Wand2, RefreshCw, Wallet, ExternalLink, ArrowRight,
+} from "lucide-react";
+import { CAPABILITIES, BACKEND_URL, CASPER_EXPLORER } from "@/lib/constants";
 import { useWallet } from "@/hooks/use-wallet";
+import { useClickRef } from "@/contexts/click-context";
 import type { TaskRecord } from "@/hooks/use-tasks";
 
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+interface ResolvedAgent {
+  capability:  string;
+  accountHash: string;
+  endpoint:    string;
+  price:       string;
+}
+
+interface PrepareResult {
+  capabilities:     string[];
+  resolvedAgents:   ResolvedAgent[];
+  totalBudgetMotes: string;
+  totalBudgetCspr:  string;
+  agentsFound:      number;
+  agentsMissing:    string[];
+  deployJSON?:      object;
+}
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+
 const PIPELINE_LABELS: Record<string, string> = {
-  creating: "Creating task", research: "Research", risk: "Risk",
-  coding: "Coding", design: "Design", audit: "Audit", report: "Report",
-};
-const OUTPUT_LABELS: Record<string, string> = {
-  research: "Research", riskAnalysis: "Risk Analysis",
-  coding: "Live App", design: "Design Preview",
-  audit: "Audit", report: "Final Report",
+  signing:  "Signing on-chain",
+  creating: "Confirming task",
+  research: "Research",
+  risk:     "Risk",
+  coding:   "Coding",
+  design:   "Design",
+  audit:    "Audit",
+  report:   "Report",
 };
 
+const OUTPUT_LABELS: Record<string, string> = {
+  research:    "Research",
+  riskAnalysis: "Risk Analysis",
+  coding:      "Live App",
+  design:      "Design Preview",
+  audit:       "Audit",
+  report:      "Final Report",
+};
+
+// ── Component props ───────────────────────────────────────────────────────────
+
 interface Props { onTaskComplete?: (task: TaskRecord) => void; }
+
+// ── Component ─────────────────────────────────────────────────────────────────
 
 export function TaskCreator({ onTaskComplete }: Props) {
   const [description,  setDescription]  = useState("");
@@ -30,36 +69,47 @@ export function TaskCreator({ onTaskComplete }: Props) {
   const [enhancing,    setEnhancing]    = useState<string | null>(null);
   const [feedback,     setFeedback]     = useState<Record<string, string>>({});
   const [enhanced,     setEnhanced]     = useState<Record<string, string>>({});
+  const [prepareData,  setPrepareData]  = useState<PrepareResult | null>(null);
+  const [taskDeployHash, setTaskDeployHash] = useState<string>("");
 
-  const { connected, connect } = useWallet();
+  const { connected, address, connect } = useWallet();
+  const { clickRef } = useClickRef();
 
   const busy = step !== "idle" && step !== "done" && step !== "error";
-  const pipelineKeys = ["creating", ...capabilities];
+  const pipelineKeys = ["signing", "creating", ...capabilities];
   const stepIndex = pipelineKeys.indexOf(step);
+
+  // ── Capability suggestion ─────────────────────────────────────────────────
 
   async function suggestAgents() {
     if (!description.trim()) return;
     setSuggesting(true);
     try {
       const res = await fetch(`${BACKEND_URL}/suggest-agents`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ description }),
       });
       const data = await res.json();
       if (data.capabilities) setCapabilities(data.capabilities);
-    } catch {} finally { setSuggesting(false); }
+    } catch { /* non-fatal */ } finally { setSuggesting(false); }
   }
+
+  // ── Main flow ─────────────────────────────────────────────────────────────
 
   async function handleSubmit() {
     if (!description.trim() || busy) return;
     if (!connected) { connect(); return; }
+    if (!clickRef) { setError("CSPR.click wallet not ready — please reconnect"); return; }
 
+    // ── Step 0: auto-suggest capabilities ───────────────────────────────
     let activeCaps = capabilities;
     if (autoMode) {
       setSuggesting(true);
       try {
         const res = await fetch(`${BACKEND_URL}/suggest-agents`, {
-          method: "POST", headers: { "Content-Type": "application/json" },
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ description }),
         });
         const data = await res.json();
@@ -67,31 +117,111 @@ export function TaskCreator({ onTaskComplete }: Props) {
           activeCaps = data.capabilities;
           setCapabilities(activeCaps);
         }
-      } catch {} finally { setSuggesting(false); }
+      } catch { /* non-fatal, use default caps */ } finally { setSuggesting(false); }
     }
 
-    setResult(null); setError(""); setEnhanced({}); setStep("creating");
-    const pKeys = ["creating", ...activeCaps];
+    setResult(null); setError(""); setEnhanced({}); setPrepareData(null); setTaskDeployHash("");
 
     try {
-      let si = 1;
-      const ticker = setInterval(() => { si = Math.min(si + 1, pKeys.length - 1); setStep(pKeys[si]); }, 14_000);
-      const res = await fetch(`${BACKEND_URL}/task`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ description, budgetCSPR: "4", capabilities: activeCaps }),
+      // ── Step 1: prepare — resolve agents + build unsigned deploy ───────
+      setStep("signing");
+      const prepareUrl = new URL(`${BACKEND_URL}/task/prepare`);
+      prepareUrl.searchParams.set("capabilities", activeCaps.join(","));
+      prepareUrl.searchParams.set("description", description);
+      prepareUrl.searchParams.set("wallet", address);
+
+      const prepRes = await fetch(prepareUrl.toString());
+      if (!prepRes.ok) {
+        const err = await prepRes.json().catch(() => ({ error: prepRes.statusText }));
+        throw new Error(err.error ?? prepRes.statusText);
+      }
+      const prepare: PrepareResult = await prepRes.json();
+      setPrepareData(prepare);
+
+      if (!prepare.deployJSON) {
+        throw new Error("Backend did not return an unsigned deploy — check server configuration");
+      }
+      if (prepare.agentsFound === 0) {
+        throw new Error("No agents are registered on-chain yet. Register an agent first, then create a task.");
+      }
+
+      // ── Step 2: CSPR.click — user signs create_task on-chain ──────────
+      const signResult = await clickRef.sign(prepare.deployJSON, address);
+
+      if (!signResult) throw new Error("No response from wallet — try again");
+      if (signResult.cancelled) throw new Error("Transaction cancelled in wallet");
+      if (signResult.error) throw new Error(signResult.error);
+
+      const signedDeploy = signResult.deploy ?? signResult.transaction;
+      if (!signedDeploy) throw new Error("Wallet returned no signed deploy");
+
+      // ── Step 3: submit signed deploy to Casper network ─────────────────
+      setStep("creating");
+      const submitRes = await fetch(`${BACKEND_URL}/agent/register/submit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        // We re-use the register/submit endpoint — it handles any signed Deploy/Tx
+        // We pass mode=undefined so no agent store mutation happens
+        body: JSON.stringify({ signedDeploy }),
+      });
+
+      if (!submitRes.ok) {
+        const err = await submitRes.json().catch(() => ({ error: submitRes.statusText }));
+        throw new Error(err.error ?? submitRes.statusText);
+      }
+
+      const submitData = await submitRes.json();
+      const deployHash: string = submitData.deployHash;
+      if (!deployHash) throw new Error("No deploy hash returned from submission");
+      setTaskDeployHash(deployHash);
+
+      // ── Step 4: resolve the on-chain task ID ───────────────────────────
+      // The TaskCoordinator.task_count named key holds the NEXT task id.
+      // After create_task lands, task_count = id + 1, so our id = task_count - 1.
+      // We poll until confirmed, then read task_count.
+      const { queryContractVar } = await import("../../lib/queryTaskId");
+      const taskId = await queryContractVar();
+
+      // ── Step 5: execute — coordinator runs the agent pipeline ──────────
+      const pKeys = ["signing", "creating", ...activeCaps];
+      let si = 2; // start at first capability step
+      const ticker = setInterval(() => {
+        si = Math.min(si + 1, pKeys.length - 1);
+        setStep(pKeys[si]);
+      }, 14_000);
+
+      setStep(activeCaps[0] ?? "creating");
+
+      const execRes = await fetch(`${BACKEND_URL}/task/execute`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          taskId:       String(taskId),
+          description,
+          capabilities: activeCaps,
+        }),
         signal: AbortSignal.timeout(300_000),
       });
       clearInterval(ticker);
-      if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error ?? res.statusText); }
-      const data = await res.json();
+
+      if (!execRes.ok) {
+        const err = await execRes.json().catch(() => ({ error: execRes.statusText }));
+        throw new Error(err.error ?? execRes.statusText);
+      }
+
+      const data = await execRes.json();
       const record: TaskRecord = { ...data, description, status: "completed", createdAt: Date.now() };
-      setResult(record); setStep("done");
+      setResult(record);
+      setStep("done");
       onTaskComplete?.(record);
+
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
       setStep("error");
     }
   }
+
+  // ── Enhance ───────────────────────────────────────────────────────────────
 
   async function handleEnhance(key: string) {
     const fb = feedback[key];
@@ -100,7 +230,8 @@ export function TaskCreator({ onTaskComplete }: Props) {
     setEnhancing(key);
     try {
       const res = await fetch(`${BACKEND_URL}/enhance`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ capability: key, originalOutput: original, feedback: fb }),
         signal: AbortSignal.timeout(120_000),
       });
@@ -111,8 +242,11 @@ export function TaskCreator({ onTaskComplete }: Props) {
     } finally { setEnhancing(null); }
   }
 
+  // ── Render ────────────────────────────────────────────────────────────────
+
   return (
     <div className="glass-card p-4 sm:p-6 space-y-4 sm:space-y-5">
+
       {/* Header */}
       <div className="flex items-center gap-3">
         <div className="relative flex-shrink-0">
@@ -123,10 +257,15 @@ export function TaskCreator({ onTaskComplete }: Props) {
         </div>
         <div className="flex-1 min-w-0">
           <h2 className="text-base font-bold text-white">Create Task</h2>
-          <p className="text-xs text-slate-500 mt-0.5">Agents self-organize and execute autonomously</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Your CSPR funds the task on-chain — agents execute and get paid automatically
+          </p>
         </div>
         <button onClick={() => setAutoMode(p => !p)}
-          className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all flex-shrink-0 ${autoMode ? "border-cyan-500/30 bg-cyan-500/[0.08] text-cyan-400" : "border-white/[0.08] bg-white/[0.03] text-slate-400 hover:text-white"}`}>
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all flex-shrink-0 ${autoMode
+            ? "border-cyan-500/30 bg-cyan-500/[0.08] text-cyan-400"
+            : "border-white/[0.08] bg-white/[0.03] text-slate-400 hover:text-white"
+          }`}>
           {autoMode ? "⚡ Auto" : "✋ Manual"}
         </button>
       </div>
@@ -135,10 +274,14 @@ export function TaskCreator({ onTaskComplete }: Props) {
       {(!autoMode || suggesting || step !== "idle") && (
         <div>
           <div className="flex items-center gap-2 mb-2">
-            <p className="text-xs text-slate-500 font-medium">Agents{autoMode ? " (auto-selected)" : ""}</p>
+            <p className="text-xs text-slate-500 font-medium">
+              Agents{autoMode ? " (auto-selected)" : ""}
+            </p>
             {autoMode && description.trim() && step === "idle" && (
-              <button onClick={suggestAgents} disabled={suggesting} className="text-xs text-cyan-400 hover:underline flex items-center gap-1">
-                {suggesting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />} Re-suggest
+              <button onClick={suggestAgents} disabled={suggesting}
+                className="text-xs text-cyan-400 hover:underline flex items-center gap-1">
+                {suggesting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
+                Re-suggest
               </button>
             )}
           </div>
@@ -147,8 +290,15 @@ export function TaskCreator({ onTaskComplete }: Props) {
               const active = capabilities.includes(cap);
               return (
                 <button key={cap} disabled={busy || autoMode}
-                  onClick={() => !autoMode && setCapabilities(prev => active && prev.length > 1 ? prev.filter(c => c !== cap) : active ? prev : [...prev, cap])}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all capitalize ${active ? "border-cyan-500/30 bg-cyan-500/[0.08] text-cyan-400" : "border-white/[0.08] bg-white/[0.03] text-slate-500 hover:text-white"} ${autoMode ? "cursor-default" : ""}`}>
+                  onClick={() => !autoMode && setCapabilities(prev =>
+                    active && prev.length > 1 ? prev.filter(c => c !== cap)
+                    : active ? prev : [...prev, cap]
+                  )}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all capitalize
+                    ${active
+                      ? "border-cyan-500/30 bg-cyan-500/[0.08] text-cyan-400"
+                      : "border-white/[0.08] bg-white/[0.03] text-slate-500 hover:text-white"
+                    } ${autoMode ? "cursor-default" : ""}`}>
                   {cap}
                 </button>
               );
@@ -157,54 +307,91 @@ export function TaskCreator({ onTaskComplete }: Props) {
         </div>
       )}
 
+      {/* Budget preview (shown after prepare succeeds) */}
+      {prepareData && step !== "error" && (
+        <div className="flex flex-wrap items-center gap-3 p-3 bg-cyan-500/[0.05] border border-cyan-500/20 rounded-xl text-xs">
+          <div className="flex items-center gap-1.5 text-cyan-400">
+            <Wallet className="w-3.5 h-3.5" />
+            <span className="font-semibold">{prepareData.totalBudgetCspr} CSPR</span>
+            <span className="text-slate-500">escrowed on-chain</span>
+          </div>
+          <span className="text-slate-600 hidden sm:inline">·</span>
+          <span className="text-slate-500">{prepareData.agentsFound} agent{prepareData.agentsFound !== 1 ? "s" : ""} resolved</span>
+          {prepareData.agentsMissing.length > 0 && (
+            <>
+              <span className="text-slate-600 hidden sm:inline">·</span>
+              <span className="text-amber-400">{prepareData.agentsMissing.join(", ")} unavailable</span>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Input */}
       <div className="relative">
-        <textarea value={description} onChange={e => setDescription(e.target.value)}
+        <textarea
+          value={description}
+          onChange={e => setDescription(e.target.value)}
           onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleSubmit(); }}
-          placeholder="Describe your task... agents auto-select (⌘+Enter to submit)"
+          placeholder="Describe your task… agents auto-select (⌘+Enter to submit)"
           className="w-full h-24 sm:h-28 input-base p-3 sm:p-4 pr-10 sm:pr-12 resize-none text-sm"
-          disabled={busy} />
+          disabled={busy}
+        />
         <button onClick={handleSubmit} disabled={!description.trim() || busy}
           className="absolute bottom-2.5 right-2.5 sm:bottom-3 sm:right-3 btn-primary p-2 rounded-lg">
-          {busy || suggesting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+          {busy || suggesting
+            ? <Loader2 className="w-4 h-4 animate-spin" />
+            : <Send className="w-4 h-4" />
+          }
         </button>
       </div>
 
+      {/* Wallet prompt */}
       {!connected && (
         <p className="text-xs text-slate-600 text-center">
-          <button onClick={connect} className="text-cyan-400 hover:underline">Connect wallet</button> to submit tasks
+          <button onClick={connect} className="text-cyan-400 hover:underline">Connect wallet</button>
+          {" "}to fund tasks on-chain
         </p>
+      )}
+
+      {/* Flow explanation (idle state) */}
+      {step === "idle" && connected && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+          <span className="text-slate-500">Flow:</span>
+          {["Resolve agents", "Sign on-chain", "Confirm", "Execute"].map((s, i, arr) => (
+            <span key={s} className="flex items-center gap-1.5">
+              <span>{s}</span>
+              {i < arr.length - 1 && <ArrowRight className="w-3 h-3 text-slate-700" />}
+            </span>
+          ))}
+        </div>
       )}
 
       {/* Pipeline progress */}
       {busy && (
         <div className="space-y-3">
-          {/* Progress bar */}
           <div className="flex gap-0.5">
             {pipelineKeys.map((key, i) => {
               const isActive = key === step;
-              const isDone = i < stepIndex;
-              const progress = Math.max(0, Math.min(1, (stepIndex - i)));
+              const isDone   = i < stepIndex;
               return (
                 <div key={key} className="flex-1 h-1 rounded-full overflow-hidden bg-white/[0.05]">
                   <div className={`h-full rounded-full transition-all duration-700 ${
-                    isDone ? "bg-emerald-400 w-full" : isActive ? "bg-cyan-400 animate-pulse" : "w-0"
+                    isDone   ? "bg-emerald-400 w-full" :
+                    isActive ? "bg-cyan-400 animate-pulse w-full" : "w-0"
                   }`} />
                 </div>
               );
             })}
           </div>
-
-          {/* Step labels */}
           <div className="flex flex-wrap gap-1 sm:gap-1.5">
             {pipelineKeys.map((key, i) => {
               const isActive = key === step;
-              const isDone = i < stepIndex;
+              const isDone   = i < stepIndex;
               return (
-                <div key={key} className={`pipeline-step flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border text-[10px] sm:text-xs font-medium ${
-                  isActive ? "pipeline-step-active text-cyan-400 border-cyan-500/30" :
-                  isDone ? "pipeline-step-done text-emerald-400 border-emerald-500/20" :
-                  "border-white/[0.08] bg-white/[0.02] text-slate-600"
+                <div key={key} className={`flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border text-[10px] sm:text-xs font-medium ${
+                  isActive ? "text-cyan-400 border-cyan-500/30 bg-cyan-500/[0.05]" :
+                  isDone   ? "text-emerald-400 border-emerald-500/20 bg-emerald-500/[0.03]" :
+                             "border-white/[0.08] bg-white/[0.02] text-slate-600"
                 }`}>
                   {isActive ? <Loader2 className="w-3 h-3 animate-spin" /> : isDone ? <CheckCircle className="w-3 h-3" /> : null}
                   {PIPELINE_LABELS[key] ?? key}
@@ -212,6 +399,14 @@ export function TaskCreator({ onTaskComplete }: Props) {
               );
             })}
           </div>
+          {/* Show deploy hash as soon as it's available */}
+          {taskDeployHash && (
+            <a href={`${CASPER_EXPLORER}/deploy/${taskDeployHash}`}
+              target="_blank" rel="noreferrer"
+              className="flex items-center gap-1.5 text-xs text-cyan-400 hover:underline w-fit">
+              <ExternalLink className="w-3 h-3" /> View task deploy
+            </a>
+          )}
         </div>
       )}
 
@@ -219,7 +414,16 @@ export function TaskCreator({ onTaskComplete }: Props) {
       {step === "error" && (
         <div className="flex items-start gap-3 p-3 bg-red-500/[0.06] border border-red-500/20 rounded-xl">
           <AlertCircle className="w-4 h-4 text-red-400 mt-0.5 flex-shrink-0" />
-          <p className="text-sm text-red-400">{error}</p>
+          <div className="min-w-0">
+            <p className="text-sm text-red-400">{error}</p>
+            {taskDeployHash && (
+              <a href={`${CASPER_EXPLORER}/deploy/${taskDeployHash}`}
+                target="_blank" rel="noreferrer"
+                className="flex items-center gap-1 text-xs text-cyan-400 hover:underline mt-1 w-fit">
+                <ExternalLink className="w-3 h-3" /> View partial deploy
+              </a>
+            )}
+          </div>
         </div>
       )}
 
@@ -231,7 +435,17 @@ export function TaskCreator({ onTaskComplete }: Props) {
               <CheckCircle className="w-4 h-4" />
               <span className="text-sm font-medium">Task #{result.taskId} completed</span>
             </div>
-            <span className="text-xs text-slate-500">{result.agentsHired.length} agents</span>
+            <span className="text-xs text-slate-500">{result.agentsHired.length} agents hired</span>
+            {result.onChain && (
+              <span className="text-xs text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded-md">on-chain</span>
+            )}
+            {taskDeployHash && (
+              <a href={`${CASPER_EXPLORER}/deploy/${taskDeployHash}`}
+                target="_blank" rel="noreferrer"
+                className="flex items-center gap-1 text-xs text-slate-500 hover:text-cyan-400 transition-colors">
+                <ExternalLink className="w-3 h-3" /> Deploy
+              </a>
+            )}
           </div>
 
           {(["research","riskAnalysis","coding","design","audit","report"] as const).map(key => {
@@ -244,7 +458,9 @@ export function TaskCreator({ onTaskComplete }: Props) {
                   className="w-full flex items-center justify-between px-4 py-3 bg-white/[0.02] hover:bg-white/[0.04] transition-colors text-left">
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-medium text-white">{OUTPUT_LABELS[key]}</span>
-                    {enhanced[key] && <span className="text-[10px] text-cyan-400 bg-cyan-500/10 px-1.5 py-0.5 rounded-md">enhanced</span>}
+                    {enhanced[key] && (
+                      <span className="text-[10px] text-cyan-400 bg-cyan-500/10 px-1.5 py-0.5 rounded-md">enhanced</span>
+                    )}
                   </div>
                   {isOpen ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
                 </button>
@@ -257,14 +473,27 @@ export function TaskCreator({ onTaskComplete }: Props) {
                             {key === "coding" ? "Live app — fully interactive" : "Live design preview"}
                           </span>
                           <div className="flex items-center gap-2 sm:gap-3">
-                            <button onClick={() => { const b = new Blob([val], { type: "text/html" }); const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = `${key}-output.html`; a.click(); }}
-                              className="text-[11px] text-slate-400 hover:text-white transition-colors">Download</button>
-                            <button onClick={() => { const b = new Blob([val], { type: "text/html" }); window.open(URL.createObjectURL(b), "_blank"); }}
-                              className="text-[11px] text-cyan-400 hover:underline">Fullscreen</button>
+                            <button onClick={() => {
+                              const b = new Blob([val], { type: "text/html" });
+                              const a = document.createElement("a");
+                              a.href = URL.createObjectURL(b);
+                              a.download = `${key}-output.html`;
+                              a.click();
+                            }} className="text-[11px] text-slate-400 hover:text-white transition-colors">
+                              Download
+                            </button>
+                            <button onClick={() => {
+                              const b = new Blob([val], { type: "text/html" });
+                              window.open(URL.createObjectURL(b), "_blank");
+                            }} className="text-[11px] text-cyan-400 hover:underline">
+                              Fullscreen
+                            </button>
                           </div>
                         </div>
-                        <iframe srcDoc={val} className="w-full border-0 h-[35vh] sm:h-[560px]"
-                          sandbox="allow-scripts allow-same-origin allow-forms allow-popups" title={key} />
+                        <iframe srcDoc={val}
+                          className="w-full border-0 h-[35vh] sm:h-[560px]"
+                          sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                          title={key} />
                       </div>
                     ) : (
                       <div className={`px-3 sm:px-4 py-4 text-sm leading-relaxed max-h-[500px] overflow-y-auto ${
@@ -274,13 +503,17 @@ export function TaskCreator({ onTaskComplete }: Props) {
                       }`}>{val}</div>
                     )}
                     <div className="px-3 sm:px-4 pb-3 pt-2 flex flex-col sm:flex-row gap-2 border-t border-white/5">
-                      <input value={feedback[key] ?? ""}
+                      <input
+                        value={feedback[key] ?? ""}
                         onChange={e => setFeedback(prev => ({ ...prev, [key]: e.target.value }))}
                         placeholder="Request improvements..."
-                        className="flex-1 input-base px-3 py-2 text-xs" />
-                      <button onClick={() => handleEnhance(key)} disabled={!feedback[key]?.trim() || enhancing === key}
+                        className="flex-1 input-base px-3 py-2 text-xs"
+                      />
+                      <button onClick={() => handleEnhance(key)}
+                        disabled={!feedback[key]?.trim() || enhancing === key}
                         className="flex items-center justify-center gap-1.5 px-3 py-2 bg-cyan-500/[0.08] border border-cyan-500/25 text-cyan-400 rounded-lg text-xs font-medium hover:bg-cyan-500/[0.15] transition-colors disabled:opacity-30">
-                        {enhancing === key ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}Enhance
+                        {enhancing === key ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                        Enhance
                       </button>
                     </div>
                   </div>

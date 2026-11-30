@@ -866,6 +866,7 @@ let _nextTaskId = 0n;
 export async function runCoordinator(
   taskDescription: string,
   capabilities: string[] = ["research", "risk", "audit", "report"],
+  preCreatedTaskId?: bigint,   // when set, skip create_task (user already created it)
 ): Promise<TaskResult> {
 
   const result: TaskResult = {
@@ -877,35 +878,48 @@ export async function runCoordinator(
     onChain:             false,
   };
 
-  // ── Query real task ID from contract state (fallback to local counter) ─────
+  // ── Determine task ID ──────────────────────────────────────────────────────
+  // If the user already created the task on-chain via CSPR.click, the caller
+  // passes the confirmed task ID and we skip create_task entirely.
   let TASK_ID: bigint;
-  try {
-    TASK_ID = (await queryContractVar("task_count")) ?? _nextTaskId++;
-    console.log(`[Coordinator] Real TASK_ID = ${TASK_ID}`);
-  } catch {
-    TASK_ID = _nextTaskId++;
-    console.warn(`[Coordinator] Could not query task_count, using local ID ${TASK_ID}`);
-  }
-
-  // ── Create task on Casper (with retry) ──────────────────────────────────
   let onChain = false;
-  try {
-    console.log(`[Coordinator] Creating task on Casper Testnet (budget: ${config.taskBudgetMotes} motes)…`);
-    const createHash = await withRetry(
-      () => callContractEntry("create_task", {
-        description: taskDescription,
-      }, config.taskBudgetMotes, undefined, config.taskBudgetMotes),
-      "create_task",
-      2,
-      5000,
-    );
-    result.casperExplorerLinks.push(`https://testnet.cspr.live/transaction/${createHash}`);
+
+  if (preCreatedTaskId !== undefined) {
+    // User-funded path: task already exists on-chain, coordinator is a delegate
+    TASK_ID = preCreatedTaskId;
     onChain = true;
     result.onChain = true;
-    console.log(`[Coordinator] Task ${TASK_ID} created on-chain → ${createHash}`);
-  } catch (err) {
-    console.warn(`[Coordinator] create_task failed — proceeding without on-chain task: ${err}`);
+    console.log(`[Coordinator] Using pre-created task ID ${TASK_ID} (user-funded, delegated)`);
+  } else {
+    // Legacy path: coordinator creates the task with its own funds
+    try {
+      TASK_ID = (await queryContractVar("task_count")) ?? _nextTaskId++;
+      console.log(`[Coordinator] Real TASK_ID = ${TASK_ID}`);
+    } catch {
+      TASK_ID = _nextTaskId++;
+      console.warn(`[Coordinator] Could not query task_count, using local ID ${TASK_ID}`);
+    }
+
+    try {
+      console.log(`[Coordinator] Creating task on Casper Testnet (budget: ${config.taskBudgetMotes} motes)…`);
+      const createHash = await withRetry(
+        () => callContractEntry("create_task", {
+          description:              taskDescription,
+          delegate_to_coordinator:  true,
+        }, config.taskBudgetMotes, undefined, config.taskBudgetMotes),
+        "create_task",
+        2,
+        5000,
+      );
+      result.casperExplorerLinks.push(`https://testnet.cspr.live/transaction/${createHash}`);
+      onChain = true;
+      result.onChain = true;
+      console.log(`[Coordinator] Task ${TASK_ID} created on-chain → ${createHash}`);
+    } catch (err) {
+      console.warn(`[Coordinator] create_task failed — proceeding without on-chain task: ${err}`);
+    }
   }
+
   result.taskId = String(TASK_ID);
 
   // ── Discover agents (non-blocking — AI runs regardless) ────────────────────

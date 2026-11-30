@@ -3,6 +3,8 @@ export interface TaskRecord {
   description: string;
   agentsHired: string[];
   txHashes: string[];
+  casperExplorerLinks?: string[];
+  onChain?: boolean;
   report?: string;
   research?: string;
   riskAnalysis?: string;

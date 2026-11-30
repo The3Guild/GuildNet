@@ -182,6 +182,150 @@ app.get("/stats", async (_req: Request, res: Response, next: NextFunction) => {
 // In-memory store for design HTML (keyed by taskId)
 const designStore = new Map<string, string>();
 
+/**
+ * GET /task/prepare?capabilities=research,risk,audit,report
+ *
+ * Discovers the top-reputation agent per requested capability and returns
+ * the information the frontend needs to build a create_task transaction:
+ *   - resolved agents with addresses and prices
+ *   - total budget in motes (sum of all agent prices)
+ *   - an unsigned create_task deploy JSON ready for CSPR.click signing
+ *
+ * The frontend signs this deploy, submits it, confirms the task ID, then
+ * calls POST /task/execute with that task ID to run the coordinator loop.
+ */
+app.get("/task/prepare", limiter, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const capsParam = (req.query.capabilities as string | undefined) ?? "research,risk,audit,report";
+    const description = (req.query.description as string | undefined) ?? "";
+    const wallet = (req.query.wallet as string | undefined) ?? "";
+    const capabilities = capsParam.split(",").map(c => c.trim()).filter(Boolean);
+
+    if (capabilities.length === 0) {
+      res.status(400).json({ error: "capabilities is required (comma-separated)" }); return;
+    }
+
+    // Discover top agent per capability
+    const { getAgentsByCapability } = await import("./agentStore");
+    const resolvedAgents: Array<{
+      capability:  string;
+      accountHash: string;
+      endpoint:    string;
+      price:       string;
+    }> = [];
+
+    for (const cap of capabilities) {
+      const found = getAgentsByCapability(cap);
+      if (found[0]) {
+        resolvedAgents.push({
+          capability:  cap,
+          accountHash: found[0].accountHash,
+          endpoint:    found[0].endpoint,
+          price:       found[0].pricePerTask,
+        });
+      }
+    }
+
+    // Total budget = sum of all agent prices (what the user will escrow)
+    const totalBudgetMotes = resolvedAgents.reduce(
+      (acc, a) => acc + BigInt(a.price),
+      BigInt(0),
+    );
+
+    // Build unsigned create_task deploy for CSPR.click signing (if wallet provided)
+    let deployJSON: object | undefined;
+    if (wallet.trim()) {
+      let taskCoordinatorHash: string;
+      try {
+        taskCoordinatorHash = config.contracts.taskCoordinator;
+      } catch {
+        res.status(503).json({
+          error: "Backend not configured: TASK_COORDINATOR_HASH environment variable is missing.",
+        });
+        return;
+      }
+
+      deployJSON = await buildDeployJSON(
+        "create_task",
+        {
+          description:             description || "GuildNet task",
+          delegate_to_coordinator: true,
+        },
+        taskCoordinatorHash,
+        wallet,
+        undefined,  // payment (gas) — use SDK default
+        true,       // legacy Deploy format for CSPR.click
+        totalBudgetMotes > 0n ? totalBudgetMotes : config.taskBudgetMotes,
+      );
+    }
+
+    res.json({
+      capabilities,
+      resolvedAgents,
+      totalBudgetMotes:  String(totalBudgetMotes),
+      totalBudgetCspr:   (Number(totalBudgetMotes) / 1e9).toFixed(4),
+      agentsFound:       resolvedAgents.length,
+      agentsMissing:     capabilities.filter(c => !resolvedAgents.find(a => a.capability === c)),
+      deployJSON,       // undefined when no wallet provided
+    });
+  } catch (err) { next(err); }
+});
+
+/**
+ * POST /task/execute
+ *
+ * Runs the coordinator loop for a task that the user has already created
+ * on-chain via CSPR.click. The coordinator is a delegated payer — it signs
+ * EIP-712 hire_agent authorizations on behalf of the user's escrowed budget.
+ *
+ * Body: { taskId: string, description: string, capabilities?: string[] }
+ *
+ * The task must already exist on-chain (created by the user) with
+ * coordinator_delegated = true. The coordinator loop skips create_task
+ * and proceeds directly to agent discovery → hire → Venice AI → complete.
+ */
+app.post("/task/execute", limiter, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { taskId, description, capabilities } = req.body as {
+      taskId:        string;
+      description:   string;
+      capabilities?: string[];
+    };
+
+    if (!taskId?.trim()) {
+      res.status(400).json({ error: "taskId is required" }); return;
+    }
+    if (!description?.trim()) {
+      res.status(400).json({ error: "description is required" }); return;
+    }
+
+    let parsedTaskId: bigint;
+    try {
+      parsedTaskId = BigInt(taskId);
+    } catch {
+      res.status(400).json({ error: `taskId must be a valid integer, got "${taskId}"` }); return;
+    }
+
+    const result = await runCoordinator(description, capabilities, parsedTaskId);
+
+    if (result.design) designStore.set(result.taskId.toString(), result.design);
+
+    res.json({
+      taskId:              result.taskId,
+      agentsHired:         result.agentsHired,
+      txHashes:            result.txHashes,
+      casperExplorerLinks: result.casperExplorerLinks,
+      onChain:             result.onChain,
+      research:            result.research,
+      riskAnalysis:        result.riskAnalysis,
+      coding:              result.coding,
+      design:              result.design,
+      audit:               result.audit,
+      report:              result.report,
+    });
+  } catch (err) { next(err); }
+});
+
 app.post("/task", limiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { description, capabilities } = req.body as {
