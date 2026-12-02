@@ -1,84 +1,85 @@
 /**
- * settlements.ts — x402 settlement persistence
+ * settlements.ts — SQLite-backed payment settlement history
  *
- * Persists x402 settlement records to data/settlements.json.
- * Each record captures a successful payment for history tracking.
+ * Tracks both on-chain TaskCoordinator escrow payouts ("escrow")
+ * and CSPR.cloud x402 Facilitator direct WCSPR transfers ("x402").
  */
 
-import fs from "fs";
-import path from "path";
+import { getDb } from "./db";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
 export interface SettlementRecord {
-  hash:        string;  // Casper deploy hash
-  from:        string;  // payer account hash
-  to:          string;  // payee account hash
-  amount:      string;  // token amount in base units
-  capability:  string;  // agent capability (e.g. "research")
-  taskId:      string;  // task ID string
-  timestamp:   string;  // ISO timestamp
+  hash:       string;               // Casper deploy / transaction hash
+  from:       string;               // payer account hash ("00<64hex>")
+  to:         string;               // payee account hash ("00<64hex>")
+  amount:     string;               // token amount in base units (motes)
+  capability: string;               // agent capability or "x402-direct"
+  taskId:     string;               // task ID string
+  rail?:      "escrow" | "x402";    // payment rail
+  timestamp:  string;               // ISO timestamp
 }
 
-// ── Persistence ──────────────────────────────────────────────────────────────
-
-const STORE_PATH = path.resolve(__dirname, "..", "data", "settlements.json");
-
-let settlements: SettlementRecord[] | null = null;
-
-function load(): SettlementRecord[] {
-  if (settlements) return settlements;
-  try {
-    const dir = path.dirname(STORE_PATH);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    if (fs.existsSync(STORE_PATH)) {
-      settlements = JSON.parse(fs.readFileSync(STORE_PATH, "utf-8"));
-      if (!Array.isArray(settlements)) settlements = [];
-    } else {
-      settlements = [];
-    }
-  } catch {
-    settlements = [];
-  }
-  return settlements;
+interface SettlementRow {
+  hash:       string;
+  from_hash:  string;
+  to_hash:    string;
+  amount:     string;
+  capability: string;
+  task_id:    string;
+  rail:       string;
+  timestamp:  string;
 }
 
-function save(): void {
-  try {
-    const dir = path.dirname(STORE_PATH);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(STORE_PATH, JSON.stringify(settlements ?? [], null, 2));
-  } catch (e) {
-    console.warn(`[Settlements] Failed to persist: ${e}`);
-  }
+function rowToRecord(r: SettlementRow): SettlementRecord {
+  return {
+    hash:       r.hash,
+    from:       r.from_hash,
+    to:         r.to_hash,
+    amount:     r.amount,
+    capability: r.capability,
+    taskId:     r.task_id,
+    rail:       r.rail === "escrow" ? "escrow" : "x402",
+    timestamp:  r.timestamp,
+  };
 }
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
-/**
- * Record a successful x402 settlement.
- */
-export function addSettlement(record: Omit<SettlementRecord, "timestamp"> & { timestamp?: string }): void {
-  const entry: SettlementRecord = {
-    ...record,
-    timestamp: record.timestamp ?? new Date().toISOString(),
-  };
-  load();
-  settlements!.push(entry);
-  save();
-  console.log(`[Settlements] Recorded ${entry.hash.slice(0, 12)}… → ${entry.to.slice(0, 12)}… (${entry.amount} motes)`);
+export function addSettlement(
+  record: Omit<SettlementRecord, "timestamp"> & { timestamp?: string },
+): void {
+  const ts = record.timestamp ?? new Date().toISOString();
+  const rail = record.rail ?? "x402";
+  getDb()
+    .prepare(
+      `INSERT OR REPLACE INTO settlements (
+         hash, from_hash, to_hash, amount, capability, task_id, rail, timestamp
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      record.hash,
+      record.from,
+      record.to,
+      record.amount,
+      record.capability,
+      record.taskId,
+      rail,
+      ts,
+    );
+  console.log(`[Settlements] Recorded (${rail}) ${record.hash.slice(0, 12)}… → ${record.to.slice(0, 12)}… (${record.amount} motes)`);
 }
 
-/**
- * Return all settlement records.
- */
 export function getSettlements(): SettlementRecord[] {
-  return load();
+  const rows = getDb()
+    .prepare("SELECT * FROM settlements ORDER BY timestamp DESC")
+    .all() as SettlementRow[];
+  return rows.map(rowToRecord);
 }
 
-/**
- * Return settlement records filtered by recipient account hash.
- */
 export function getSettlementsByAgent(accountHash: string): SettlementRecord[] {
-  return load().filter(s => s.to === accountHash);
+  const rows = getDb()
+    .prepare("SELECT * FROM settlements WHERE to_hash = ? ORDER BY timestamp DESC")
+    .all(accountHash) as SettlementRow[];
+  return rows.map(rowToRecord);
 }

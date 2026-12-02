@@ -1,24 +1,34 @@
 /**
- * agentRunner.ts — Single-agent HTTP route handler (Casper)
+ * agentRunner.ts — Single-agent Venice AI runner
  *
- * The primary orchestration loop lives in coordinator.ts.
- * This file provides the /agent/:capability/run HTTP route handler
- * used by server.ts for direct single-agent invocations.
+ * Provides direct single-capability inference for /agent/:capability/run
+ * and /api/agents/run (built-in and custom capabilities).
+ *
+ * Full multi-agent orchestration (create_task → hire_agent → A2A → complete_task)
+ * lives in coordinator.ts.
  */
 
 import { veniceChat } from "./agents/venice";
 
-export type Capability = "research" | "risk" | "report" | "coding" | "design" | "audit";
+export const BUILTIN_CAPABILITIES = [
+  "research",
+  "risk",
+  "report",
+  "coding",
+  "design",
+  "audit",
+] as const;
+
+export type BuiltinCapability = (typeof BUILTIN_CAPABILITIES)[number];
+export type Capability = BuiltinCapability | (string & {});
 
 export interface AgentRunResult {
-  capability:     Capability;
-  agentAddress:   string;
-  output:         string;
-  subAgentsHired: string[];
-  txHashes:       string[];
+  capability:   string;
+  agentAddress: string;
+  output:       string;
 }
 
-const SYSTEM_PROMPTS: Record<Capability, string> = {
+const SYSTEM_PROMPTS: Record<BuiltinCapability, string> = {
   research: "You are a market research specialist. Produce concise, factual research: key players, market size, growth trends, and data points.",
   risk:     "You are a risk analysis specialist. Identify key risks (regulatory, competitive, financial, operational). Rate each High/Medium/Low and suggest mitigations.",
   report:   "You are an expert report writer. Compile a professional report with executive summary, key findings, risk overview, and recommendations.",
@@ -27,28 +37,30 @@ const SYSTEM_PROMPTS: Record<Capability, string> = {
   audit:    "You are a critical quality auditor. Review AI-generated outputs for accuracy, consistency, and completeness. Flag hallucinations, contradictions, and gaps. Return verdict (PASS/FAIL/NEEDS_REVISION) with specific findings.",
 };
 
+export function getSystemPrompt(capability: string): string {
+  const key = capability.toLowerCase() as BuiltinCapability;
+  if (key in SYSTEM_PROMPTS) return SYSTEM_PROMPTS[key];
+  return `You are a ${capability} specialist. Produce concise, high-signal, accurate output tailored to the task.`;
+}
+
 /**
- * Run a single agent capability via Venice AI.
- * Does not perform on-chain operations — use coordinator.ts for full
- * create_task → hire_agent → x402 → complete_task loops.
+ * Run a single agent capability via Venice AI (no on-chain side effects).
  */
 export async function runAgent(
-  capability: Capability,
+  capability: string,
   _taskId: bigint,
   taskDescription: string,
-  context = ""
+  context = "",
 ): Promise<AgentRunResult> {
   const prompt = context
     ? `Task: ${taskDescription}\n\nContext:\n${context}`
     : taskDescription;
 
-  const output = await veniceChat(SYSTEM_PROMPTS[capability], prompt, "llama-3.3-70b");
+  const output = await veniceChat(getSystemPrompt(capability), prompt, "llama-3.3-70b");
 
   return {
     capability,
-    agentAddress:   "",   // not applicable for standalone Venice-only runs
+    agentAddress: "",
     output,
-    subAgentsHired: [],
-    txHashes:       [],
   };
 }

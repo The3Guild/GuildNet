@@ -1,13 +1,13 @@
-import { veniceChat } from "./venice.js";
+import { veniceChat } from "./venice";
 
 export interface ProjectFile { path: string; content: string; }
 export interface BuildPlan {
-  stack: string;
-  framework: string;
-  files: string[];
-  installCmd: string;
-  buildCmd: string;
-  devCmd: string;
+  stack:       string;
+  framework:   string;
+  files:       string[];
+  installCmd:  string;
+  buildCmd:    string;
+  devCmd:      string;
   description: string;
 }
 
@@ -31,7 +31,7 @@ Format:
 {
   "stack": "Next.js 14 + Tailwind + TypeScript",
   "framework": "nextjs",
-  "files": ["package.json","tsconfig.json","tailwind.config.js","src/app/layout.tsx","src/app/page.tsx","src/app/globals.css"],
+  "files": ["package.json","tsconfig.json","tailwind.config.js","src/app/layout.tsx","src/app/page.tsx","src/app/globals.css","preview.html"],
   "installCmd": "npm install",
   "buildCmd": "npm run build",
   "devCmd": "npm run dev",
@@ -41,10 +41,11 @@ Format:
 Rules:
 - framework must be: "nextjs" | "vite-react" | "vite-vanilla"
 - Always include package.json with ALL dependencies
+- Always include a self-contained "preview.html" (single-file HTML + inline CSS/JS) so users can preview the app immediately
 - For e-commerce: Next.js + Tailwind + TypeScript + API routes in src/app/api/
-- For dApp: Next.js + wagmi + viem + Tailwind
-- List EVERY file path — components, pages, API routes, styles, config
-- Max 15 files for simplicity`;
+- For dApp: Next.js + Casper (CSPR.click) + Tailwind + TypeScript
+- Use relative file paths only (no leading "/" or "..")
+- Max 12 files for simplicity`;
 
   const raw = await veniceChat(SYSTEM, `Build this: ${prompt}`, MODEL);
   return parseJSON<BuildPlan>(raw);
@@ -55,32 +56,34 @@ async function generateFile(
   filePath: string,
   prompt: string,
   plan: BuildPlan,
-  existingFiles: ProjectFile[]
+  existingFiles: ProjectFile[],
 ): Promise<ProjectFile> {
   const ext = filePath.split(".").pop() ?? "";
-  const isConfig = ["json","toml","js","ts"].includes(ext) && !filePath.includes("app/");
+  const isHtml   = ext === "html";
+  const isConfig = ["json", "toml", "js", "ts"].includes(ext) && !filePath.includes("app/");
   const isStyle  = ext === "css";
   const isApi    = filePath.includes("/api/");
-  const isUI     = ["tsx","jsx"].includes(ext);
+  const isUI     = ["tsx", "jsx"].includes(ext);
 
   const context = existingFiles.length > 0
-    ? `\nExisting files for reference:\n${existingFiles.slice(0,3).map(f => `// ${f.path}\n${f.content.slice(0,300)}`).join("\n\n")}`
+    ? `\nExisting files for reference:\n${existingFiles.slice(0, 3).map(f => `// ${f.path}\n${f.content.slice(0, 300)}`).join("\n\n")}`
     : "";
 
-  const SYSTEM = isConfig
+  const SYSTEM = isHtml
+    ? `You are a senior frontend engineer. Output ONLY a complete, self-contained HTML5 document (<!DOCTYPE html>...) with inline CSS and interactive vanilla JS for ${filePath}. Make it visually polished with a dark theme. No explanation, no markdown fences.`
+    : isConfig
     ? `Output ONLY the complete file content for ${filePath}. No explanation.`
     : isStyle
     ? `Output ONLY complete CSS for ${filePath}. Use Tailwind @layer directives. No explanation.`
     : isApi
-    ? `You are a backend engineer. Output ONLY complete TypeScript for the API route ${filePath}. Use Next.js App Router API conventions (export async function GET/POST). Include real in-memory or mock data. No explanation.`
+    ? `You are a backend engineer. Output ONLY complete TypeScript for the API route ${filePath}. Use Next.js App Router API conventions (export async function GET/POST). Include realistic mock data. No explanation.`
     : isUI
-    ? `You are a senior React/Next.js engineer. Output ONLY complete TypeScript/TSX for ${filePath}. Use Tailwind CSS. Make it visually polished, dark theme. Include real functionality (forms work, buttons do something, state management). No TODOs. No explanation.`
+    ? `You are a senior React/Next.js engineer. Output ONLY complete TypeScript/TSX for ${filePath}. Use Tailwind CSS. Make it visually polished, dark theme. Include real interactive state. No TODOs. No explanation.`
     : `Output ONLY complete TypeScript for ${filePath}. No explanation.`;
 
   const userMsg = `Product: ${prompt}\nStack: ${plan.stack}\nFile to generate: ${filePath}${context}`;
   const content = await veniceChat(SYSTEM, userMsg, MODEL);
 
-  // Strip any accidental markdown fences
   const clean = content.replace(/^```[a-z]*\n?/gm, "").replace(/^```\n?/gm, "").trim();
   return { path: filePath, content: clean };
 }
@@ -90,23 +93,20 @@ export async function runCoder(prompt: string, plan: BuildPlan): Promise<Project
   const files: ProjectFile[] = [];
   const BATCH_SIZE = 4;
 
-  // Always generate package.json first so other files can reference it
   const configFiles = plan.files.filter(f =>
-    f === "package.json" || f === "tsconfig.json" || f.endsWith(".config.js") || f.endsWith(".config.ts")
+    f === "package.json" || f === "tsconfig.json" || f.endsWith(".config.js") || f.endsWith(".config.ts"),
   );
   const otherFiles = plan.files.filter(f => !configFiles.includes(f));
 
-  // Batch 1: config files
   const configResults = await Promise.all(
-    configFiles.map(f => generateFile(f, prompt, plan, []))
+    configFiles.map(f => generateFile(f, prompt, plan, [])),
   );
   files.push(...configResults);
 
-  // Batch 2+: remaining files in parallel batches of BATCH_SIZE
   for (let i = 0; i < otherFiles.length; i += BATCH_SIZE) {
     const batch = otherFiles.slice(i, i + BATCH_SIZE);
     const results = await Promise.all(
-      batch.map(f => generateFile(f, prompt, plan, files.slice(0, 2)))
+      batch.map(f => generateFile(f, prompt, plan, files.slice(0, 2))),
     );
     files.push(...results);
   }
@@ -121,7 +121,6 @@ export async function runDesigner(prompt: string, files: ProjectFile[]): Promise
 
   const SYSTEM = `You are a senior UI engineer. Improve the visual design of these files. Make them dark, modern, professional with Tailwind. Keep ALL logic identical. Output ONLY a JSON array: [{"path":"...","content":"..."}]. No explanation.`;
 
-  // Polish at most 4 UI files to avoid timeout
   const toPolish = uiFiles.slice(0, 4);
   const polished = await Promise.all(toPolish.map(async f => {
     try {
@@ -144,9 +143,10 @@ export async function runReviewer(prompt: string, files: ProjectFile[]): Promise
   const SYSTEM = `You are a TypeScript expert. Fix any import errors, missing types, or bugs in these files. Output ONLY a JSON array of fixed files: [{"path":"...","content":"..."}]. If nothing is wrong, output [].`;
 
   try {
-    const raw = await veniceChat(SYSTEM,
+    const raw = await veniceChat(
+      SYSTEM,
       `Product: ${prompt}\n\nFiles:\n${JSON.stringify(srcFiles.map(f => ({ path: f.path, content: f.content.slice(0, 1000) })))}`,
-      MODEL
+      MODEL,
     );
     const fixes = parseJSON<ProjectFile[]>(raw);
     const map = new Map(files.map(f => [f.path, f]));

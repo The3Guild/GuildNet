@@ -1,5 +1,11 @@
-import fs from "fs";
-import path from "path";
+/**
+ * agentStore.ts — SQLite-backed agent directory & reputation mirror
+ *
+ * Persists registered agents, reputation scores, user ratings, and
+ * reputation event history in SQLite (see db.ts).
+ */
+
+import { getDb } from "./db";
 
 export interface AgentRecord {
   accountHash:      string;
@@ -13,73 +19,71 @@ export interface AgentRecord {
   lastUpdated:      string;   // ISO timestamp of last reputation change
   source:           "on-chain" | "local";
   demo?:            boolean;  // true for seeded coordinator agents
-  userRating?:      number;   // average user rating (1.0–5.0)
-  userRatingCount?: number;   // number of user ratings received
+  userRating?:      number | null;  // average user rating (1.0–5.0)
+  userRatingCount?: number;         // number of user ratings received
 }
 
-const STORE_PATH = path.resolve(__dirname, "..", "data", "agents.json");
 const ACCOUNT_HASH_RE = /^00[0-9a-f]{64}$/i;
 
-let agents: Map<string, AgentRecord> = new Map();
-let loaded = false;
-
-function loadLocal(): void {
-  if (loaded) return;
-  try {
-    const dir = path.dirname(STORE_PATH);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    if (fs.existsSync(STORE_PATH)) {
-      const raw = JSON.parse(fs.readFileSync(STORE_PATH, "utf-8"));
-      let removed = 0;
-      for (const [k, v] of Object.entries(raw)) {
-        const rec = v as AgentRecord;
-        if (!ACCOUNT_HASH_RE.test(rec.accountHash || k)) {
-          removed++;
-          continue;
-        }
-        agents.set(k, {
-          ...rec,
-          source:     rec.source ?? "local",
-          tasksFailed: rec.tasksFailed ?? 0,
-          lastUpdated: rec.lastUpdated ?? new Date(0).toISOString(),
-        });
-      }
-      if (removed > 0) {
-        console.warn(`[AgentStore] Removed ${removed} agents with invalid account hashes`);
-        saveLocal();
-      }
-    }
-  } catch (e) {
-    console.warn(`[AgentStore] Failed to load local cache: ${e}`);
-  }
-  loaded = true;
+interface AgentRow {
+  account_hash:     string;
+  endpoint:         string;
+  capability:       string;
+  price_per_task:   string;
+  active:           number;
+  reputation_score: number;
+  tasks_completed:  number;
+  tasks_failed:     number;
+  last_updated:     string;
+  source:           string;
+  demo:             number;
+  avg_rating:       number | null;
+  rating_count:     number;
 }
 
-function saveLocal(): void {
-  try {
-    const obj: Record<string, AgentRecord> = {};
-    for (const [k, v] of agents) obj[k] = v;
-    const dir = path.dirname(STORE_PATH);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(STORE_PATH, JSON.stringify(obj, null, 2));
-  } catch (e) {
-    console.warn(`[AgentStore] Failed to save local cache: ${e}`);
-  }
+function rowToRecord(row: AgentRow): AgentRecord {
+  return {
+    accountHash:     row.account_hash,
+    endpoint:        row.endpoint,
+    capability:      row.capability,
+    pricePerTask:    row.price_per_task,
+    active:          row.active === 1,
+    reputationScore: row.reputation_score,
+    tasksCompleted:  row.tasks_completed,
+    tasksFailed:     row.tasks_failed,
+    lastUpdated:     row.last_updated,
+    source:          row.source === "on-chain" ? "on-chain" : "local",
+    demo:            row.demo === 1,
+    userRating:      row.avg_rating != null ? Math.round(row.avg_rating * 10) / 10 : null,
+    userRatingCount: row.rating_count ?? 0,
+  };
 }
+
+const SELECT_WITH_RATINGS = `
+  SELECT
+    a.account_hash, a.endpoint, a.capability, a.price_per_task,
+    a.active, a.reputation_score, a.tasks_completed, a.tasks_failed,
+    a.last_updated, a.source, a.demo,
+    AVG(r.rating) AS avg_rating,
+    COUNT(r.id)   AS rating_count
+  FROM agents a
+  LEFT JOIN agent_ratings r ON r.agent_hash = a.account_hash
+`;
+
+export function computeScore(completed: number, failed: number): number {
+  const total = completed + failed;
+  if (total === 0) return 5000;
+  const weightedTotal = completed + failed * 2;
+  return Math.min(9900, Math.max(100, Math.floor((completed / weightedTotal) * 10000)));
+}
+
+// ── Public API ───────────────────────────────────────────────────────────────
 
 /**
- * On-chain agent discovery via AgentRegistry.get_all_agents_data().
- *
- * The contract returns a pipe-delimited string of all registered agents,
- * which syncAgentsFromChain() parses and upserts here. The local cache
- * persists across requests; new on-chain registrations are picked up by
- * the periodic sync (see server.ts).
- *
- * Discovery runs at backend startup and every 5 minutes thereafter.
+ * Register or re-register an agent.
+ * Matches AgentRegistry.register: preserves reputation_score, tasks_completed,
+ * and tasks_failed if the agent already exists.
  */
-
-// ── Public API ──────────────────────────────────────────────────────────────
-
 export function addAgent(
   accountHash: string,
   endpoint: string,
@@ -87,190 +91,241 @@ export function addAgent(
   priceMotes: string,
   source: "on-chain" | "local" = "local",
 ): void {
-  loadLocal();
   if (!ACCOUNT_HASH_RE.test(accountHash)) {
     console.warn(`[AgentStore] Rejecting invalid account hash: ${accountHash}`);
     return;
   }
-  agents.set(accountHash, {
-    accountHash,
-    endpoint,
-    capability,
-    pricePerTask: priceMotes,
-    active: true,
-    reputationScore: 5000,
-    tasksCompleted: 0,
-    tasksFailed: 0,
-    lastUpdated: new Date().toISOString(),
-    source,
-  });
-  saveLocal();
+
+  const now = new Date().toISOString();
+  getDb()
+    .prepare(
+      `INSERT INTO agents (
+         account_hash, endpoint, capability, price_per_task, active,
+         reputation_score, tasks_completed, tasks_failed, last_updated, source, demo
+       ) VALUES (?, ?, ?, ?, 1, 5000, 0, 0, ?, ?, 0)
+       ON CONFLICT(account_hash) DO UPDATE SET
+         endpoint       = excluded.endpoint,
+         capability     = excluded.capability,
+         price_per_task = excluded.price_per_task,
+         active         = 1,
+         last_updated   = excluded.last_updated,
+         source         = CASE WHEN agents.source = 'on-chain' THEN 'on-chain' ELSE excluded.source END`,
+    )
+    .run(accountHash, endpoint, capability, priceMotes, now, source);
+}
+
+/**
+ * Update endpoint and price for an existing agent (mirrors AgentRegistry.update).
+ */
+export function updateAgent(
+  accountHash: string,
+  endpoint: string,
+  priceMotes: string,
+): boolean {
+  const info = getDb()
+    .prepare(
+      `UPDATE agents
+       SET endpoint = ?, price_per_task = ?, last_updated = ?
+       WHERE account_hash = ? AND active = 1`,
+    )
+    .run(endpoint, priceMotes, new Date().toISOString(), accountHash);
+  return info.changes > 0;
+}
+
+export function getAgentByHash(accountHash: string): AgentRecord | null {
+  const row = getDb()
+    .prepare(`${SELECT_WITH_RATINGS} WHERE a.account_hash = ? GROUP BY a.account_hash`)
+    .get(accountHash) as AgentRow | undefined;
+  return row ? rowToRecord(row) : null;
 }
 
 export function getAllAgents(): AgentRecord[] {
-  loadLocal();
-  return Array.from(agents.values())
-    .filter(a => a.active)
-    .sort((a, b) => b.reputationScore - a.reputationScore);
+  const rows = getDb()
+    .prepare(
+      `${SELECT_WITH_RATINGS}
+       WHERE a.active = 1
+       GROUP BY a.account_hash
+       ORDER BY a.reputation_score DESC, a.tasks_completed DESC`,
+    )
+    .all() as AgentRow[];
+  return rows.map(rowToRecord);
 }
 
 export function getAgentsByCapability(capability: string): AgentRecord[] {
-  loadLocal();
-  return Array.from(agents.values())
-    .filter(a => a.active && a.capability === capability)
-    .sort((a, b) => b.reputationScore - a.reputationScore);
+  const rows = getDb()
+    .prepare(
+      `${SELECT_WITH_RATINGS}
+       WHERE a.active = 1 AND a.capability = ?
+       GROUP BY a.account_hash
+       ORDER BY a.reputation_score DESC, a.tasks_completed DESC`,
+    )
+    .all(capability) as AgentRow[];
+  return rows.map(rowToRecord);
 }
 
 export function updateAgentReputation(accountHash: string, score: number): void {
-  loadLocal();
-  const agent = agents.get(accountHash);
-  if (agent) {
-    agent.reputationScore = score;
-    agent.lastUpdated = new Date().toISOString();
-    agents.set(accountHash, agent);
-    saveLocal();
-  }
-}
-
-function computeScore(completed: number, failed: number): number {
-  const total = completed + failed;
-  if (total === 0) return 5000;
-  const weightedTotal = completed + failed * 2;
-  return Math.min(9900, Math.max(100, Math.floor((completed / weightedTotal) * 10000)));
+  getDb()
+    .prepare(
+      `UPDATE agents SET reputation_score = ?, last_updated = ? WHERE account_hash = ?`,
+    )
+    .run(score, new Date().toISOString(), accountHash);
 }
 
 /**
  * Record a successful task completion for an agent.
- * Increments tasksCompleted, recomputes the trust score, and persists.
+ * Increments tasks_completed, recomputes trust score, and appends a reputation event.
  */
-export function recordAgentCompletion(accountHash: string): void {
-  loadLocal();
-  const agent = agents.get(accountHash);
-  if (agent) {
-    agent.tasksCompleted += 1;
-    agent.reputationScore = computeScore(agent.tasksCompleted, agent.tasksFailed);
-    agent.lastUpdated = new Date().toISOString();
-    agents.set(accountHash, agent);
-    saveLocal();
-  }
+export function recordAgentCompletion(
+  accountHash: string,
+  taskId = "0",
+  deployHash?: string,
+): void {
+  const db = getDb();
+  const existing = db
+    .prepare("SELECT tasks_completed, tasks_failed FROM agents WHERE account_hash = ?")
+    .get(accountHash) as { tasks_completed: number; tasks_failed: number } | undefined;
+  if (!existing) return;
+
+  const completed = existing.tasks_completed + 1;
+  const failed = existing.tasks_failed;
+  const score = computeScore(completed, failed);
+  const now = new Date().toISOString();
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE agents
+       SET tasks_completed = ?, reputation_score = ?, last_updated = ?
+       WHERE account_hash = ?`,
+    ).run(completed, score, now, accountHash);
+
+    db.prepare(
+      `INSERT INTO reputation_events (
+         agent_hash, task_id, score, tasks_completed, tasks_failed, success, deploy_hash, timestamp
+       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
+    ).run(accountHash, taskId, score, completed, failed, deployHash ?? null, now);
+  });
+  tx();
 }
 
 /**
  * Record a failed / disputed task for an agent.
- * Increments tasksFailed, recomputes the trust score, and persists.
- * Failures carry double weight in the scoring formula.
+ * Failures carry double weight in the scoring formula and append a reputation event.
  */
-export function recordAgentFailure(accountHash: string): void {
-  loadLocal();
-  const agent = agents.get(accountHash);
-  if (agent) {
-    agent.tasksFailed += 1;
-    agent.reputationScore = computeScore(agent.tasksCompleted, agent.tasksFailed);
-    agent.lastUpdated = new Date().toISOString();
-    agents.set(accountHash, agent);
-    saveLocal();
-  }
+export function recordAgentFailure(
+  accountHash: string,
+  taskId = "0",
+  deployHash?: string,
+): void {
+  const db = getDb();
+  const existing = db
+    .prepare("SELECT tasks_completed, tasks_failed FROM agents WHERE account_hash = ?")
+    .get(accountHash) as { tasks_completed: number; tasks_failed: number } | undefined;
+  if (!existing) return;
+
+  const completed = existing.tasks_completed;
+  const failed = existing.tasks_failed + 1;
+  const score = computeScore(completed, failed);
+  const now = new Date().toISOString();
+
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE agents
+       SET tasks_failed = ?, reputation_score = ?, last_updated = ?
+       WHERE account_hash = ?`,
+    ).run(failed, score, now, accountHash);
+
+    db.prepare(
+      `INSERT INTO reputation_events (
+         agent_hash, task_id, score, tasks_completed, tasks_failed, success, deploy_hash, timestamp
+       ) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+    ).run(accountHash, taskId, score, completed, failed, deployHash ?? null, now);
+  });
+  tx();
 }
 
-/**
- * Mark an agent as inactive in the local store.
- * Called after a successful on-chain deactivate() transaction so the agent
- * stops appearing in discovery immediately — without waiting for the next
- * 5-minute chain sync cycle.
- */
 export function deactivateAgent(accountHash: string): void {
-  loadLocal();
-  const agent = agents.get(accountHash);
-  if (agent) {
-    agent.active = false;
-    agent.lastUpdated = new Date().toISOString();
-    agents.set(accountHash, agent);
-    saveLocal();
+  const info = getDb()
+    .prepare("UPDATE agents SET active = 0, last_updated = ? WHERE account_hash = ?")
+    .run(new Date().toISOString(), accountHash);
+  if (info.changes > 0) {
     console.log(`[AgentStore] Agent ${accountHash.slice(0, 14)}… marked inactive`);
   }
 }
 
 /**
- * Submit a user rating (1–5 stars) for an agent.
- * Maintains a running average stored locally (not on-chain).
+ * Submit or update a wallet-authenticated user rating (1–5 stars) for an agent.
+ * One rating per (agent_hash, rater_account_hash) — prevents anonymous spam.
  */
 export function rateAgent(
   accountHash: string,
   rating: number,
+  raterAccountHash: string,
 ): { userRating: number; userRatingCount: number } | null {
-  loadLocal();
-  const agent = agents.get(accountHash);
-  if (!agent) return null;
+  const db = getDb();
+  const exists = db
+    .prepare("SELECT 1 FROM agents WHERE account_hash = ?")
+    .get(accountHash);
+  if (!exists) return null;
 
   const clamped = Math.max(1, Math.min(5, Math.round(rating)));
-  const prevCount = agent.userRatingCount ?? 0;
-  const prevTotal = (agent.userRating ?? 0) * prevCount;
-  const newCount = prevCount + 1;
-  const newRating = Math.round(((prevTotal + clamped) / newCount) * 10) / 10;
+  const now = new Date().toISOString();
 
-  agent.userRating = newRating;
-  agent.userRatingCount = newCount;
-  agents.set(accountHash, agent);
-  saveLocal();
+  db.prepare(
+    `INSERT INTO agent_ratings (agent_hash, rater_account_hash, rating, created_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(agent_hash, rater_account_hash) DO UPDATE SET
+       rating     = excluded.rating,
+       created_at = excluded.created_at`,
+  ).run(accountHash, raterAccountHash, clamped, now);
 
-  return { userRating: newRating, userRatingCount: newCount };
+  const agg = db
+    .prepare("SELECT AVG(rating) AS avg_rating, COUNT(id) AS cnt FROM agent_ratings WHERE agent_hash = ?")
+    .get(accountHash) as { avg_rating: number; cnt: number };
+
+  return {
+    userRating:      Math.round(agg.avg_rating * 10) / 10,
+    userRatingCount: agg.cnt,
+  };
 }
 
 /**
- * Parse the pipe-delimited string returned by AgentRegistry.get_all_agents_data().
- *
- * Contract format (one agent per line):
- *   accountHash|endpoint|capability|price_per_task|active|reputation_score
- *
- * Returns an array of partial AgentRecord objects (chain-side fields only).
- * Local-only fields (tasksFailed, lastUpdated, userRating, userRatingCount)
- * are NOT set here — they are preserved from the existing store in
- * syncAgentsFromChain().
+ * Parse pipe-delimited output from AgentRegistry.get_all_agents_data().
  */
-export function parseAgentsData(raw: string): Array<Omit<AgentRecord, "tasksFailed" | "lastUpdated" | "userRating" | "userRatingCount">> {
+export function parseAgentsData(
+  raw: string,
+): Array<Omit<AgentRecord, "tasksFailed" | "lastUpdated" | "userRating" | "userRatingCount">> {
   const results: Array<Omit<AgentRecord, "tasksFailed" | "lastUpdated" | "userRating" | "userRatingCount">> = [];
 
   const lines = raw.split("\n").map(l => l.trim()).filter(Boolean);
   for (const line of lines) {
     const parts = line.split("|");
-    // Expect exactly 6 pipe-separated fields
     if (parts.length !== 6) {
       console.warn(`[AgentStore] parseAgentsData: skipping malformed line (${parts.length} fields): ${line.slice(0, 80)}`);
       continue;
     }
 
     const [rawHash, endpoint, capability, priceStr, activeStr, scoreStr] = parts;
-
-    // Normalise account hash — the contract prefixes with "00" already, but
-    // validate the full format before accepting
     const accountHash = rawHash.trim();
     if (!ACCOUNT_HASH_RE.test(accountHash)) {
       console.warn(`[AgentStore] parseAgentsData: invalid account hash "${accountHash.slice(0, 20)}…" — skipping`);
       continue;
     }
 
-    const pricePerTask     = priceStr.trim();
-    const active           = activeStr.trim() === "true";
-    const reputationScore  = parseInt(scoreStr.trim(), 10);
+    const pricePerTask = priceStr.trim();
+    const active = activeStr.trim() === "true";
+    const reputationScore = parseInt(scoreStr.trim(), 10);
 
-    if (!capability.trim()) {
-      console.warn(`[AgentStore] parseAgentsData: empty capability for ${accountHash.slice(0, 14)}… — skipping`);
-      continue;
-    }
-    if (isNaN(reputationScore)) {
-      console.warn(`[AgentStore] parseAgentsData: invalid score "${scoreStr}" for ${accountHash.slice(0, 14)}… — skipping`);
-      continue;
-    }
+    if (!capability.trim() || isNaN(reputationScore)) continue;
 
     results.push({
       accountHash,
-      endpoint:        endpoint.trim(),
-      capability:      capability.trim(),
+      endpoint:       endpoint.trim(),
+      capability:     capability.trim(),
       pricePerTask,
       active,
       reputationScore,
-      tasksCompleted:  0,   // will be overridden from local store if present
-      source:          "on-chain",
+      tasksCompleted: 0,
+      source:         "on-chain",
     });
   }
 
@@ -278,83 +333,48 @@ export function parseAgentsData(raw: string): Array<Omit<AgentRecord, "tasksFail
 }
 
 /**
- * Sync the local agent store from AgentRegistry.get_all_agents_data() on-chain.
- *
- * Strategy:
- *   - For each agent returned by the contract, upsert into the local store.
- *   - If the agent already exists locally, preserve tasksFailed, lastUpdated,
- *     tasksCompleted, userRating, and userRatingCount (local-only fields).
- *   - Agents absent from the chain response are NOT removed — they may be
- *     newly registered agents not yet reflected in the query.
- *   - On-chain active=false is respected: existing local records are marked
- *     inactive.
- *
- * @param queryContractViewFn — injected so this module stays free of circular
- *   imports with coordinator.ts (which imports from agentStore.ts).
+ * Upsert an agent discovered from an on-chain event (zero-gas CES sync).
  */
-export async function syncAgentsFromChain(
-  queryContractViewFn: (entryPoint: string, contractHash: string) => Promise<string | undefined>,
-  registryContractHash: string,
-): Promise<{ synced: number; total: number }> {
-  loadLocal();
-
-  let raw: string | undefined;
-  try {
-    raw = await queryContractViewFn("get_all_agents_data", registryContractHash);
-  } catch (err) {
-    console.warn(`[AgentStore] syncAgentsFromChain: query failed — ${(err as Error).message}`);
-    return { synced: 0, total: agents.size };
-  }
-
-  if (!raw || !raw.trim()) {
-    console.log("[AgentStore] syncAgentsFromChain: no agents returned from chain (registry may be empty)");
-    return { synced: 0, total: agents.size };
-  }
-
-  const chainRecords = parseAgentsData(raw);
-  let synced = 0;
-
-  for (const chainRec of chainRecords) {
-    const existing = agents.get(chainRec.accountHash);
-
-    agents.set(chainRec.accountHash, {
-      // Chain-authoritative fields
-      accountHash:      chainRec.accountHash,
-      endpoint:         chainRec.endpoint,
-      capability:       chainRec.capability,
-      pricePerTask:     chainRec.pricePerTask,
-      active:           chainRec.active,
-      reputationScore:  chainRec.reputationScore,
-      source:           "on-chain",
-      // Local-only fields: preserve existing values, fall back to defaults
-      tasksCompleted:   existing?.tasksCompleted   ?? 0,
-      tasksFailed:      existing?.tasksFailed       ?? 0,
-      lastUpdated:      existing?.lastUpdated       ?? new Date().toISOString(),
-      userRating:       existing?.userRating,
-      userRatingCount:  existing?.userRatingCount   ?? 0,
-    });
-    synced++;
-  }
-
-  if (synced > 0) {
-    saveLocal();
-    console.log(`[AgentStore] syncAgentsFromChain: upserted ${synced} agent(s) from chain`);
-  }
-
-  return { synced, total: agents.size };
+export function upsertChainAgent(record: {
+  accountHash:     string;
+  endpoint:        string;
+  capability:      string;
+  pricePerTask:    string;
+  active?:         boolean;
+  reputationScore?: number;
+}): void {
+  if (!ACCOUNT_HASH_RE.test(record.accountHash)) return;
+  const now = new Date().toISOString();
+  getDb()
+    .prepare(
+      `INSERT INTO agents (
+         account_hash, endpoint, capability, price_per_task, active,
+         reputation_score, tasks_completed, tasks_failed, last_updated, source, demo
+       ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, 'on-chain', 0)
+       ON CONFLICT(account_hash) DO UPDATE SET
+         endpoint         = excluded.endpoint,
+         capability       = excluded.capability,
+         price_per_task   = excluded.price_per_task,
+         active           = excluded.active,
+         reputation_score = COALESCE(?, agents.reputation_score),
+         source           = 'on-chain',
+         last_updated     = excluded.last_updated`,
+    )
+    .run(
+      record.accountHash,
+      record.endpoint,
+      record.capability,
+      record.pricePerTask,
+      record.active === false ? 0 : 1,
+      record.reputationScore ?? 5000,
+      now,
+      record.reputationScore ?? null,
+    );
 }
 
-/**
- * Seed empty state on startup.
- * Real agents register themselves via POST /agent/register/prepare + /submit.
- * No synthetic/demo agents are created — the system starts empty.
- */
 export async function seedCoordinatorAgents(): Promise<void> {
-  loadLocal();
-  if (agents.size === 0) {
-    console.log(`[AgentStore] No agents registered. Waiting for real agents to self-register on-chain.`);
+  const count = (getDb().prepare("SELECT COUNT(*) AS cnt FROM agents").get() as { cnt: number }).cnt;
+  if (count === 0) {
+    console.log(`[AgentStore] No agents registered yet. Waiting for real agents to self-register on-chain.`);
   }
 }
-
-// Auto-load local store on module import
-loadLocal();
