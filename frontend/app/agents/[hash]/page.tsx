@@ -4,11 +4,12 @@ import { useState } from "react";
 import { useParams } from "next/navigation";
 import { useAgentReputation } from "@/hooks/use-agent-reputation";
 import { useWallet } from "@/hooks/use-wallet";
+import { PayAgent } from "@/components/payments/pay-agent";
 import { CASPER_EXPLORER, BACKEND_URL } from "@/lib/constants";
-import { shortenAddress } from "@/lib/utils";
+import { shortenAddress, formatExplorerAccount } from "@/lib/utils";
 import {
   Shield, ExternalLink, CheckCircle, XCircle, Clock, ArrowLeft,
-  TrendingUp, Activity, Award, Star, Check,
+  TrendingUp, Activity, Star, Check, CreditCard,
 } from "lucide-react";
 import Link from "next/link";
 
@@ -20,11 +21,15 @@ function getRepLevel(score: number) {
   return { label: "Poor", color: "text-red-400", barClass: "rep-bad", bg: "from-red-500/15 to-red-500/5", ring: "#ef4444" };
 }
 
+function getCurrentTimestamp(): number {
+  return new Date().getTime();
+}
+
 export default function AgentTrustPage() {
   const params = useParams();
   const hash = params?.hash as string;
-  const { reputation, events, loading, error } = useAgentReputation(hash);
-  const { connected } = useWallet();
+  const { reputation, setReputation, events, loading, error } = useAgentReputation(hash);
+  const { connected, address, connect, signMessage } = useWallet();
 
   const [hoveredStar, setHoveredStar] = useState(0);
   const [selectedRating, setSelectedRating] = useState(0);
@@ -36,26 +41,48 @@ export default function AgentTrustPage() {
   const scorePercent = Math.round((score / 10000) * 100);
   const rep = getRepLevel(score);
 
-  const repData = reputation as unknown as Record<string, unknown> | null;
-  const userRating = (repData?.userRating as number | null) ?? null;
-  const userRatingCount = (repData?.userRatingCount as number) ?? 0;
+  const userRating = reputation?.userRating ?? null;
+  const userRatingCount = reputation?.userRatingCount ?? 0;
 
   async function submitRating(starValue: number) {
-    if (!hash || submitting || submitted) return;
+    if (!hash || submitting) return;
+    if (!connected || !address) {
+      connect();
+      return;
+    }
+
     setSubmitting(true);
     setRatingError(null);
     try {
+      const timestamp = getCurrentTimestamp();
+      const message = `GuildNet Rate Agent:${hash}:${starValue}:${timestamp}`;
+      const signature = await signMessage(message);
+      if (!signature) {
+        throw new Error("Wallet signing cancelled");
+      }
+
       const res = await fetch(`${BACKEND_URL}/agents/${hash}/rate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rating: starValue }),
+        body: JSON.stringify({
+          rating: starValue,
+          publicKey: address,
+          signature,
+          timestamp,
+        }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error || `HTTP ${res.status}`);
       }
+      const updated = await res.json();
       setSelectedRating(starValue);
       setSubmitted(true);
+      setReputation(prev => prev ? {
+        ...prev,
+        userRating: updated.userRating,
+        userRatingCount: updated.userRatingCount,
+      } : prev);
     } catch (e) {
       setRatingError((e as Error).message);
     } finally {
@@ -90,7 +117,7 @@ export default function AgentTrustPage() {
           <code className="text-[11px] sm:text-xs text-slate-500 block truncate font-mono">{hash ? shortenAddress(hash) : "—"}</code>
         </div>
         <div className="flex-shrink-0">
-          <a href={`${CASPER_EXPLORER}/account/${hash}`} target="_blank" rel="noreferrer"
+          <a href={`${CASPER_EXPLORER}/account/${formatExplorerAccount(hash ?? "")}`} target="_blank" rel="noreferrer"
             className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1 transition-colors">
             Explorer <ExternalLink className="w-3 h-3" />
           </a>
@@ -136,6 +163,25 @@ export default function AgentTrustPage() {
         </div>
       </div>
 
+      {/* Direct x402 Payment Card */}
+      {hash && (
+        <div className="glass-card p-5 sm:p-6 space-y-3">
+          <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+            <CreditCard className="w-4 h-4 text-cyan-400" />
+            Direct x402 Payment (WCSPR)
+          </h2>
+          <p className="text-xs text-slate-500">
+            Send a gasless EIP-712 x402 micropayment directly to this agent via the CSPR.cloud facilitator.
+          </p>
+          <PayAgent
+            agentAccountHash={hash}
+            agentName={shortenAddress(hash)}
+            amountMotes="500000000"
+            amountLabel="0.5 WCSPR"
+          />
+        </div>
+      )}
+
       {/* User Rating Card */}
       <div className="glass-card p-5 sm:p-6">
         <h2 className="text-sm font-semibold text-white mb-4 flex items-center gap-2">
@@ -148,11 +194,11 @@ export default function AgentTrustPage() {
             {userRating != null ? (
               <>
                 <div className="flex items-center gap-0.5">
-                  {[1,2,3,4,5].map(s => (
+                  {[1, 2, 3, 4, 5].map(s => (
                     <Star key={s} className={`w-5 h-5 ${s <= Math.round(userRating) ? "text-amber-400 fill-amber-400" : "text-slate-700"}`} />
                   ))}
                 </div>
-                <span className="text-lg font-bold text-amber-300 tabular-nums">{userRating}</span>
+                <span className="text-lg font-bold text-amber-300 tabular-nums">{userRating.toFixed(1)}</span>
                 <span className="text-xs text-slate-500">({userRatingCount} {userRatingCount === 1 ? "rating" : "ratings"})</span>
               </>
             ) : (
@@ -168,9 +214,11 @@ export default function AgentTrustPage() {
               </div>
             ) : (
               <div className="space-y-2">
-                <p className="text-xs text-slate-500">Rate this agent</p>
+                <p className="text-xs text-slate-500">
+                  {connected ? "Sign with wallet to rate this agent" : "Connect wallet to rate this agent"}
+                </p>
                 <div className="flex items-center gap-1 justify-center sm:justify-end">
-                  {[1,2,3,4,5].map(star => (
+                  {[1, 2, 3, 4, 5].map(star => (
                     <button
                       key={star}
                       disabled={submitting}
@@ -223,7 +271,7 @@ export default function AgentTrustPage() {
         {events.length > 0 ? (
           <div className="space-y-2">
             {events.map((ev, i) => (
-              <div key={i} className="flex items-center gap-2.5 sm:gap-3 px-3 py-2.5 bg-white/[0.02] rounded-xl border border-white/[0.04] hover:bg-white/[0.04] transition-colors">
+              <div key={`${ev.taskId}-${i}`} className="flex items-center gap-2.5 sm:gap-3 px-3 py-2.5 bg-white/[0.02] rounded-xl border border-white/[0.04] hover:bg-white/[0.04] transition-colors">
                 <div className={`w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 ${
                   ev.success ? "bg-emerald-500/10" : "bg-red-500/10"
                 }`}>
@@ -237,7 +285,7 @@ export default function AgentTrustPage() {
                   </p>
                   <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">
                     <Clock className="w-2.5 h-2.5 inline mr-1" />
-                    {new Date(typeof ev.timestamp === "string" ? ev.timestamp : ev.timestamp * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                    {new Date(ev.timestamp).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
                   </p>
                 </div>
                 {ev.deployHash && (

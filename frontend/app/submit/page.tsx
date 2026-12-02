@@ -23,7 +23,7 @@ Key features:
 • Verifiable on-chain reputation scoring with failure penalty weighting
 • Full TypeScript backend coordinator with Express API
 • Next.js frontend with CSPR.click wallet integration`,
-  github: "https://github.com/anomalyco/GuildNet",
+  github: "https://github.com/The3Guild/GuildNet",
   track: "rwa-oracle",
   team: "",
 };
@@ -238,7 +238,7 @@ ${form.team ? `## Team Members\n${form.team}` : ""}
           {/* Quick links */}
           <div className="glass-card p-5 space-y-3">
             <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Quick Links</h2>
-            <a href="https://github.com/anomalyco/GuildNet" target="_blank" rel="noreferrer"
+            <a href="https://github.com/The3Guild/GuildNet" target="_blank" rel="noreferrer"
               className="flex items-center gap-2 text-sm text-slate-400 hover:text-cyan-400 transition-colors">
               <Github className="w-3.5 h-3.5" /> GitHub Repository <ExternalLink className="w-3 h-3 ml-auto" />
             </a>

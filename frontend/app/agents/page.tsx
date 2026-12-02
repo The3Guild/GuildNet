@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { Suspense, useMemo } from "react";
 import { AgentCard } from "@/components/agents/agent-card";
 import { useChainAgents } from "@/hooks/use-chain-agents";
 import { useSearchParams } from "next/navigation";
@@ -9,7 +9,7 @@ import Link from "next/link";
 
 const CATEGORIES = ["All", "Research", "Risk", "Coding", "Design", "Audit", "Report"];
 
-export default function AgentsPage() {
+function AgentsContent() {
   const { agents, loading, filter, setFilter } = useChainAgents();
   const searchParams = useSearchParams();
   const query = searchParams.get("q")?.toLowerCase().trim() ?? "";
@@ -20,7 +20,7 @@ export default function AgentsPage() {
       a.name.toLowerCase().includes(query) ||
       a.type.toLowerCase().includes(query) ||
       a.description.toLowerCase().includes(query) ||
-      a.skills.some(s => s.toLowerCase().includes(query))
+      a.skills.some(s => s.toLowerCase().includes(query)),
     );
   }, [agents, query]);
 
@@ -72,9 +72,21 @@ export default function AgentsPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-          {filtered.map(a => <AgentCard key={a.name + a.price} {...a} />)}
+          {filtered.map(a => <AgentCard key={a.accountHash || `${a.name}-${a.price}`} {...a} />)}
         </div>
       )}
     </div>
+  );
+}
+
+export default function AgentsPage() {
+  return (
+    <Suspense fallback={
+      <div className="max-w-6xl mx-auto w-full grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+        {Array.from({ length: 6 }).map((_, i) => <div key={i} className="skeleton h-48 rounded-xl" />)}
+      </div>
+    }>
+      <AgentsContent />
+    </Suspense>
   );
 }

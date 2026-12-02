@@ -7,7 +7,7 @@ import { useWallet } from "@/hooks/use-wallet";
 import { useClickRef } from "@/contexts/click-context";
 import { CONTRACTS, CAPABILITIES, BACKEND_URL, CASPER_EXPLORER } from "@/lib/constants";
 
-type Mode = "register" | "deactivate";
+type Mode = "register" | "update" | "deactivate";
 
 export default function RegisterPage() {
   const [endpoint,   setEndpoint]   = useState("");
@@ -119,10 +119,10 @@ export default function RegisterPage() {
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 sm:gap-5">
         <div className="lg:col-span-3 glass-card p-4 sm:p-5 space-y-4">
           <div className="flex gap-2">
-            {(["register","deactivate"] as Mode[]).map(m => (
+            {(["register", "update", "deactivate"] as Mode[]).map(m => (
               <button key={m} onClick={() => { setMode(m); setDeployHash(""); setError(""); }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all capitalize ${mode === m ? "border-cyan-500/40 bg-cyan-500/15 text-cyan-400" : "border-white/[0.06] bg-white/[0.03] text-slate-400 hover:text-white"}`}>
-                {m === "deactivate" ? "Remove" : "New Agent"}
+                {m === "deactivate" ? "Remove" : m === "update" ? "Update Agent" : "New Agent"}
               </button>
             ))}
           </div>
@@ -187,8 +187,9 @@ export default function RegisterPage() {
               ) : (
                 <button onClick={handleSubmit} disabled={loading || !endpoint.trim() || (mode === "register" && capability === "custom" && !customCap.trim())}
                   className="btn-primary w-full py-2.5 rounded-xl text-xs flex items-center justify-center gap-2">
-                  {loading ? <><Loader2 className="w-3.5 h-3.5 animate-spin" />Registering...</>
-                           : <><Bot className="w-3.5 h-3.5" />{mode === "register" ? "Register On-Chain" : "Remove Agent"}</>}
+                  {loading
+                    ? <><Loader2 className="w-3.5 h-3.5 animate-spin" />{mode === "update" ? "Updating..." : "Registering..."}</>
+                    : <><Bot className="w-3.5 h-3.5" />{mode === "update" ? "Update On-Chain" : "Register On-Chain"}</>}
                 </button>
               )} 
             </>
@@ -199,7 +200,13 @@ export default function RegisterPage() {
               <CheckCircle className="w-4 h-4 text-green-400 mt-0.5 flex-shrink-0" />
               <div className="min-w-0">
                 <p className="text-sm font-medium text-green-400">
-                  {confirmed ? (mode === "deactivate" ? "Agent removed!" : onChainConfirmed ? "Agent registered on-chain!" : "Deploy submitted — finalizing on-chain…") : "Deploy sent..."}
+                  {confirmed
+                    ? mode === "deactivate"
+                      ? "Agent removed!"
+                      : mode === "update"
+                      ? onChainConfirmed ? "Agent updated on-chain!" : "Update deploy submitted — finalizing…"
+                      : onChainConfirmed ? "Agent registered on-chain!" : "Deploy submitted — finalizing on-chain…"
+                    : "Deploy sent..."}
                 </p>
                 <a href={`${CASPER_EXPLORER}/deploy/${deployHash}`} target="_blank" rel="noreferrer"
                   className="text-xs text-cyan-400 hover:underline flex items-center gap-1 mt-1">
@@ -221,10 +228,14 @@ export default function RegisterPage() {
           <div className="glass-card p-4 space-y-3">
             <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Agent API Contract</h2>
             <pre className="text-xs text-green-300/80 bg-black/30 rounded-xl p-3 overflow-x-auto whitespace-pre">{`POST https://your-agent.com/api
-{ "task": "...", "capability": "research",
-  "context": "...", "source": "guildnet" }
- 
-→ { "result": "output here" }`}</pre>
+{
+  "taskId": "42",
+  "capability": "research",
+  "description": "Analyze Casper DeFi...",
+  "context": "..."
+}
+
+→ { "output": "Agent response text" }`}</pre>
           </div>
 
           <div className="glass-card p-3 flex items-center justify-between">

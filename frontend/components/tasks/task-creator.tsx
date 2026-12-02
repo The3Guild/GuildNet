@@ -53,12 +53,21 @@ const OUTPUT_LABELS: Record<string, string> = {
 
 // ── Component props ───────────────────────────────────────────────────────────
 
-interface Props { onTaskComplete?: (task: TaskRecord) => void; }
+interface Props {
+  onTaskComplete?:    (task: TaskRecord) => void;
+  initialDescription?: string;
+}
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
-export function TaskCreator({ onTaskComplete }: Props) {
-  const [description,  setDescription]  = useState("");
+export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
+  const [description,  setDescription]  = useState(initialDescription ?? "");
+  const [prevInitial,  setPrevInitial]  = useState(initialDescription);
+
+  if (initialDescription && initialDescription !== prevInitial) {
+    setPrevInitial(initialDescription);
+    setDescription(initialDescription);
+  }
   const [capabilities, setCapabilities] = useState<string[]>(["research", "risk", "audit", "report"]);
   const [autoMode,     setAutoMode]     = useState(true);
   const [suggesting,   setSuggesting]   = useState(false);
@@ -155,13 +164,12 @@ export function TaskCreator({ onTaskComplete }: Props) {
       const signedDeploy = signResult.deploy ?? signResult.transaction;
       if (!signedDeploy) throw new Error("Wallet returned no signed deploy");
 
-      // ── Step 3: submit signed deploy to Casper network ─────────────────
+      // ── Step 3: submit signed TransactionV1 to dedicated /task/submit ──
+      // Server records task_count BEFORE submitting and returns the exact taskId.
       setStep("creating");
-      const submitRes = await fetch(`${BACKEND_URL}/agent/register/submit`, {
+      const submitRes = await fetch(`${BACKEND_URL}/task/submit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        // We re-use the register/submit endpoint — it handles any signed Deploy/Tx
-        // We pass mode=undefined so no agent store mutation happens
         body: JSON.stringify({ signedDeploy }),
       });
 
@@ -172,44 +180,46 @@ export function TaskCreator({ onTaskComplete }: Props) {
 
       const submitData = await submitRes.json();
       const deployHash: string = submitData.deployHash;
-      if (!deployHash) throw new Error("No deploy hash returned from submission");
+      const taskId: string = submitData.taskId;
+      if (!deployHash || taskId === undefined) {
+        throw new Error("No deploy hash or taskId returned from submission");
+      }
       setTaskDeployHash(deployHash);
 
-      // ── Step 4: resolve the on-chain task ID ───────────────────────────
-      // The TaskCoordinator.task_count named key holds the NEXT task id.
-      // After create_task lands, task_count = id + 1, so our id = task_count - 1.
-      // We poll until confirmed, then read task_count.
-      const { queryContractVar } = await import("../../lib/queryTaskId");
-      const taskId = await queryContractVar();
-
-      // ── Step 5: execute — coordinator runs the agent pipeline ──────────
+      // ── Step 4: execute — coordinator runs the agent pipeline ──────────
       const pKeys = ["signing", "creating", ...activeCaps];
-      let si = 2; // start at first capability step
-      const ticker = setInterval(() => {
-        si = Math.min(si + 1, pKeys.length - 1);
-        setStep(pKeys[si]);
-      }, 14_000);
+      let si = 2;
+      let ticker: ReturnType<typeof setInterval> | undefined;
+      let data: any;
 
-      setStep(activeCaps[0] ?? "creating");
+      try {
+        ticker = setInterval(() => {
+          si = Math.min(si + 1, pKeys.length - 1);
+          setStep(pKeys[si]);
+        }, 14_000);
 
-      const execRes = await fetch(`${BACKEND_URL}/task/execute`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          taskId:       String(taskId),
-          description,
-          capabilities: activeCaps,
-        }),
-        signal: AbortSignal.timeout(300_000),
-      });
-      clearInterval(ticker);
+        setStep(activeCaps[0] ?? "creating");
 
-      if (!execRes.ok) {
-        const err = await execRes.json().catch(() => ({ error: execRes.statusText }));
-        throw new Error(err.error ?? execRes.statusText);
+        const execRes = await fetch(`${BACKEND_URL}/task/execute`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            taskId:       String(taskId),
+            description,
+            capabilities: activeCaps,
+          }),
+          signal: AbortSignal.timeout(300_000),
+        });
+
+        if (!execRes.ok) {
+          const err = await execRes.json().catch(() => ({ error: execRes.statusText }));
+          throw new Error(err.error ?? execRes.statusText);
+        }
+        data = await execRes.json();
+      } finally {
+        if (ticker) clearInterval(ticker);
       }
 
-      const data = await execRes.json();
       const record: TaskRecord = { ...data, description, status: "completed", createdAt: Date.now() };
       setResult(record);
       setStep("done");
@@ -492,7 +502,7 @@ export function TaskCreator({ onTaskComplete }: Props) {
                         </div>
                         <iframe srcDoc={val}
                           className="w-full border-0 h-[35vh] sm:h-[560px]"
-                          sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                          sandbox="allow-scripts allow-forms allow-popups"
                           title={key} />
                       </div>
                     ) : (

@@ -76,7 +76,13 @@ export function GlobalSearch() {
             <div>
               <p className="px-3 py-1.5 text-[10px] font-semibold text-slate-500 uppercase tracking-wider border-b border-white/[0.04]">Agents</p>
               {matchedAgents.map(a => (
-                <button key={a.name} onClick={() => { router.push(`/agents?q=${encodeURIComponent(q)}`); setOpen(false); setQuery(""); }}
+                <button
+                  key={a.accountHash || `${a.name}-${a.price}`}
+                  onClick={() => {
+                    router.push(a.accountHash ? `/agents/${a.accountHash}` : `/agents?q=${encodeURIComponent(q)}`);
+                    setOpen(false);
+                    setQuery("");
+                  }}
                   className="w-full flex items-center gap-3 px-3 py-2.5 hover:bg-white/[0.04] transition-colors text-left group">
                   <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-cyan-500/20 to-violet-500/20 flex items-center justify-center flex-shrink-0">
                     <Bot className="w-3.5 h-3.5 text-cyan-400" />
