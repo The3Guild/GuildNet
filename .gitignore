@@ -28,3 +28,10 @@ backend/keys/
 # IDE
 .vscode/
 .idea/
+
+# Local databases
+*.db
+*.db-wal
+*.db-shm
+
+internal_docs/
