@@ -35,6 +35,8 @@ pub struct AgentRecord {
 
 #[odra::module(errors = Error, events = [AgentRegistered, AgentUpdated, AgentDeactivated, ReputationUpdated])]
 pub struct AgentRegistry {
+    /// Contract deployer / admin — only owner may wire the reputation contract
+    owner: Var<Address>,
     /// address → AgentRecord
     agents: Mapping<Address, AgentRecord>,
     /// Ordered list of every address that has ever registered
@@ -48,14 +50,22 @@ impl AgentRegistry {
     // ── Initialiser ───────────────────────────────────────────────────────
 
     pub fn init(&mut self) {
+        self.owner.set(self.env().caller());
         self.reputation_contract.set(None);
     }
 
     // ── One-time configuration ────────────────────────────────────────────
 
     /// Wire in the AgentReputation contract after deployment.
-    /// Can only be called once; subsequent calls revert.
+    /// Restricted to deployer/owner; can only be called once.
     pub fn set_reputation_contract(&mut self, reputation: Address) {
+        let owner = self
+            .owner
+            .get()
+            .unwrap_or_revert_with(&self.env(), Error::NotAuthorized);
+        if self.env().caller() != owner {
+            self.env().revert(Error::NotAuthorized);
+        }
         if self.reputation_contract.get_or_default().is_some() {
             self.env().revert(Error::AlreadyConfigured);
         }
@@ -72,8 +82,11 @@ impl AgentRegistry {
         capability: String,
         price_per_task: U512,
     ) {
-        if capability.is_empty() {
+        if capability.is_empty() || capability.contains('|') || capability.contains('\n') {
             self.env().revert(Error::EmptyCapability);
+        }
+        if endpoint.is_empty() || endpoint.contains('|') || endpoint.contains('\n') {
+            self.env().revert(Error::InvalidEndpoint);
         }
         let caller = self.env().caller();
 
@@ -111,6 +124,9 @@ impl AgentRegistry {
 
     /// Update endpoint or price. Agent must be currently active.
     pub fn update(&mut self, endpoint: String, price_per_task: U512) {
+        if endpoint.is_empty() || endpoint.contains('|') || endpoint.contains('\n') {
+            self.env().revert(Error::InvalidEndpoint);
+        }
         let caller = self.env().caller();
         let mut record = self
             .agents
@@ -197,25 +213,20 @@ impl AgentRegistry {
         result
     }
 
-    /// Convert an Address to the standard Casper hex format: "00" + 64 hex chars.
-    /// Odra Debug format: "Account(AccountHash(105b69f2...))" or "Hash(105b69f2...)"
+    /// Convert an Address to hex format:
+    /// - Account:  "00" + 64 lowercase hex chars
+    /// - Contract: "01" + 64 lowercase hex chars
     fn address_to_hex(addr: &Address) -> String {
-        let debug = format!("{:?}", addr);
-        // Find the last '(' to get the innermost hex (handles nested parens)
-        if let Some(inner_start) = debug.rfind('(') {
-            let remainder = &debug[inner_start + 1..];
-            if let Some(inner_end) = remainder.find(')') {
-                let hex_str = &remainder[..inner_end];
-                if hex_str.len() == 64 {
-                    let mut out = String::with_capacity(66);
-                    out.push_str("00");
-                    out.push_str(hex_str);
-                    return out;
-                }
-                return String::from(hex_str);
-            }
+        let (prefix, bytes): (&str, [u8; 32]) = match addr {
+            Address::Account(ah) => ("00", ah.value()),
+            Address::Contract(cph) => ("01", cph.value()),
+        };
+        let mut out = String::with_capacity(66);
+        out.push_str(prefix);
+        for b in bytes {
+            out.push_str(&format!("{:02x}", b));
         }
-        debug
+        out
     }
 
     /// Returns active agents matching `capability`, sorted by reputation DESC.
@@ -241,12 +252,13 @@ impl AgentRegistry {
     // ── Internal helpers ──────────────────────────────────────────────────
 
     fn only_reputation_contract(&self) {
-        if let Some(rep) = self.reputation_contract.get_or_default() {
-            if self.env().caller() != rep {
-                self.env().revert(Error::NotAuthorized);
-            }
+        let rep = self
+            .reputation_contract
+            .get_or_default()
+            .unwrap_or_revert_with(&self.env(), Error::NotConfigured);
+        if self.env().caller() != rep {
+            self.env().revert(Error::NotAuthorized);
         }
-        // If reputation_contract not yet set, calls are open (bootstrap only)
     }
 }
 
@@ -258,6 +270,8 @@ pub enum Error {
     NotRegistered      = 2,
     NotAuthorized      = 3,
     AlreadyConfigured  = 4,
+    NotConfigured      = 5,
+    InvalidEndpoint    = 6,
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────

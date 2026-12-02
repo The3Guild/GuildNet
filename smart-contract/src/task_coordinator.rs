@@ -37,7 +37,7 @@ use odra::prelude::*;
 use odra::ContractRef;
 use odra::casper_types::{
     U512, PublicKey,
-    bytesrepr::Bytes, Signature,
+    bytesrepr::Bytes,
 };
 use crate::agent_registry::AgentRegistryContractRef;
 use crate::agent_reputation::AgentReputationContractRef;
@@ -79,6 +79,8 @@ pub struct TaskCoordinator {
     tasks: Mapping<u64, Task>,
     /// (task_id, agent_address) → already paid?
     paid: Mapping<(u64, Address), bool>,
+    /// (task_id, agent_address) → already flagged for failure?
+    flagged: Mapping<(u64, Address), bool>,
     /// Auto-incrementing task counter
     task_count: Var<u64>,
     // ── x402 EIP-712 domain ──────────────────────────────────────────────
@@ -100,13 +102,13 @@ impl TaskCoordinator {
         reputation: Address,
         coordinator: Address,
         chain_name: String,
-        package_hash: [u8; 32],
     ) {
+        let self_pkg_hash = x402::address_to_bytes32(&self.env().self_address());
         self.registry.set(registry);
         self.reputation.set(reputation);
         self.coordinator.set(coordinator);
         self.chain_name.set(chain_name);
-        self.package_hash.set(package_hash);
+        self.package_hash.set(self_pkg_hash);
         self.task_count.set(0);
     }
 
@@ -252,13 +254,13 @@ impl TaskCoordinator {
             task.requester
         };
 
-        let from_hash   = x402::address_to_account_hash(&expected_signer);
-        let to_hash     = x402::address_to_account_hash(&agent);
+        let from_hash   = x402::address_to_bytes32(&expected_signer);
+        let to_hash     = x402::address_to_bytes32(&agent);
         let value_bytes = u512_to_bytes32(&value);
 
-        // ── Signature verification ───────────────────────────────────────
+        // ── Signature verification (binds public_key to expected_signer) ─
 
-        let sig = raw_bytes_to_signature(&signature)
+        let sig = x402::raw_bytes_to_signature(signature.as_ref())
             .unwrap_or_revert_with(&self.env(), Error::InvalidSignature);
 
         if !x402::verify_auth(
@@ -347,15 +349,23 @@ impl TaskCoordinator {
 
     /// Flag an agent as failed on a completed task. Coordinator-only.
     /// Triggers `AgentReputation.record_failure` (double-weight penalty).
+    /// Can only be called once per `(task_id, agent)` after task completion.
     pub fn flag_agent_failure(&mut self, task_id: u64, agent: Address) {
         self.only_coordinator();
-        let _task = self
+        let task = self
             .tasks
             .get(&task_id)
             .unwrap_or_revert_with(&self.env(), Error::TaskNotFound);
+        if !task.completed {
+            self.env().revert(Error::TaskNotCompleted);
+        }
         if !self.paid.get(&(task_id, agent)).unwrap_or_default() {
             self.env().revert(Error::AgentNotFound);
         }
+        if self.flagged.get(&(task_id, agent)).unwrap_or_default() {
+            self.env().revert(Error::AgentAlreadyFlagged);
+        }
+        self.flagged.set(&(task_id, agent), true);
 
         let reputation_addr = self.reputation.get()
             .unwrap_or_revert_with(&self.env(), Error::NotConfigured);
@@ -364,6 +374,10 @@ impl TaskCoordinator {
     }
 
     // ── Views ─────────────────────────────────────────────────────────────
+
+    pub fn package_hash(&self) -> [u8; 32] {
+        self.package_hash.get_or_default()
+    }
 
     pub fn get_task(&self, task_id: u64) -> Option<Task> {
         self.tasks.get(&task_id)
@@ -405,18 +419,6 @@ fn u512_to_bytes32(value: &U512) -> [u8; 32] {
     buf
 }
 
-fn raw_bytes_to_signature(raw: &Bytes) -> Option<Signature> {
-    if raw.len() == 64 {
-        let mut arr = [0u8; 64];
-        arr.copy_from_slice(raw.as_ref());
-        let dalek_sig: ed25519_dalek::Signature = arr.into();
-        Some(Signature::Ed25519(dalek_sig))
-    } else {
-        use odra::casper_types::bytesrepr::FromBytes;
-        FromBytes::from_bytes(raw.as_ref()).ok().map(|(sig, _)| sig)
-    }
-}
-
 // ── Errors ────────────────────────────────────────────────────────────────────
 
 #[odra::odra_error]
@@ -430,12 +432,14 @@ pub enum Error {
     InsufficientBudget   = 26,
     NotAuthorized        = 27,
     NotCoordinator       = 28,
+    TaskNotCompleted     = 29,
     // ── x402 errors ──────────────────────────────────────────────────────
     InvalidSignature     = 30,
     NonceAlreadyUsed     = 31,
     AuthorizationExpired = 32,
     AmountMismatch       = 33,
     NotConfigured        = 34,
+    AgentAlreadyFlagged  = 35,
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────
@@ -476,15 +480,15 @@ mod tests {
         host::{Deployer, HostRef, NoArgs},
     };
 
-    const CHAIN_NAME:   &str     = "casper-test";
-    const PACKAGE_HASH: [u8; 32] = [0xAA; 32];
-    const NONCE:        [u8; 32] = [0xBB; 32];
+    const CHAIN_NAME: &str     = "casper-test";
+    const NONCE:      [u8; 32] = [0xBB; 32];
 
     struct Setup {
         env:         odra::host::HostEnv,
         registry:    crate::agent_registry::AgentRegistryHostRef,
         reputation:  crate::agent_reputation::AgentReputationHostRef,
         coordinator: crate::task_coordinator::TaskCoordinatorHostRef,
+        pkg_hash:    [u8; 32],
         coord_acct:  Address,
         agent_acct:  Address,
         user_acct:   Address,
@@ -502,13 +506,13 @@ mod tests {
         let coordinator = TaskCoordinator::deploy(
             &env,
             TaskCoordinatorInitArgs {
-                registry:     registry.address(),
-                reputation:   reputation.address(),
-                coordinator:  coord_acct,
-                chain_name:   CHAIN_NAME.to_string(),
-                package_hash: PACKAGE_HASH,
+                registry:    registry.address(),
+                reputation:  reputation.address(),
+                coordinator: coord_acct,
+                chain_name:  CHAIN_NAME.to_string(),
             },
         );
+        let pkg_hash = coordinator.package_hash();
 
         reputation.configure(coordinator.address(), registry.address());
         registry.set_reputation_contract(reputation.address());
@@ -520,25 +524,26 @@ mod tests {
             U512::from(1_000_000_000u64),
         );
 
-        Setup { env, registry, reputation, coordinator, coord_acct, agent_acct, user_acct }
+        Setup { env, registry, reputation, coordinator, pkg_hash, coord_acct, agent_acct, user_acct }
     }
 
     /// Sign an EIP-712 TransferAuthorization as `signer`.
     fn sign_hire_auth(
-        env:         &odra::host::HostEnv,
-        signer:      &Address,
-        agent:       &Address,
-        value:       U512,
-        nonce:       [u8; 32],
-        valid_after: u64,
+        env:          &odra::host::HostEnv,
+        pkg_hash:     [u8; 32],
+        signer:       &Address,
+        agent:        &Address,
+        value:        U512,
+        nonce:        [u8; 32],
+        valid_after:  u64,
         valid_before: u64,
     ) -> (PublicKey, Bytes) {
         let public_key  = env.public_key(signer);
-        let from_hash   = x402::address_to_account_hash(signer);
-        let to_hash     = x402::address_to_account_hash(agent);
+        let from_hash   = x402::address_to_bytes32(signer);
+        let to_hash     = x402::address_to_bytes32(agent);
         let value_bytes = u512_to_bytes32(&value);
 
-        let domain = x402::guildnet_domain(CHAIN_NAME, PACKAGE_HASH);
+        let domain = x402::guildnet_domain(CHAIN_NAME, pkg_hash);
         let digest = x402::compute_auth_digest(
             &domain, from_hash, to_hash, value_bytes,
             valid_after, valid_before, nonce,
@@ -577,7 +582,7 @@ mod tests {
 
         // Non-delegated: requester signs
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.user_acct, &s.agent_acct, price,
+            &s.env, s.pkg_hash, &s.user_acct, &s.agent_acct, price,
             NONCE, 0, 9_999_999_999,
         );
 
@@ -606,7 +611,7 @@ mod tests {
 
         // Sign with wrong key (coordinator instead of user) on non-delegated task
         let (wrong_key, wrong_sig) = sign_hire_auth(
-            &s.env, &s.coord_acct, &s.agent_acct, price,
+            &s.env, s.pkg_hash, &s.coord_acct, &s.agent_acct, price,
             NONCE, 0, 9_999_999_999,
         );
 
@@ -628,7 +633,7 @@ mod tests {
             .create_task("test".to_string(), false);
 
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.user_acct, &s.agent_acct, price, NONCE, 0, 9_999_999_999,
+            &s.env, s.pkg_hash, &s.user_acct, &s.agent_acct, price, NONCE, 0, 9_999_999_999,
         );
 
         s.env.set_caller(s.coord_acct);
@@ -642,7 +647,7 @@ mod tests {
             .create_task("test2".to_string(), false);
 
         let (_, dup_sig) = sign_hire_auth(
-            &s.env, &s.user_acct, &s.agent_acct, price, NONCE, 0, 9_999_999_999,
+            &s.env, s.pkg_hash, &s.user_acct, &s.agent_acct, price, NONCE, 0, 9_999_999_999,
         );
         s.env.set_caller(s.coord_acct);
         let result = s.coordinator.try_hire_agent(
@@ -664,7 +669,7 @@ mod tests {
         s.env.advance_block_time(5000);
 
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.user_acct, &s.agent_acct, price, NONCE, 0, 100,
+            &s.env, s.pkg_hash, &s.user_acct, &s.agent_acct, price, NONCE, 0, 100,
         );
 
         s.env.set_caller(s.coord_acct);
@@ -685,7 +690,7 @@ mod tests {
             .create_task("test".to_string(), false);
 
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.user_acct, &s.agent_acct, wrong_price, NONCE, 0, 9_999_999_999,
+            &s.env, s.pkg_hash, &s.user_acct, &s.agent_acct, wrong_price, NONCE, 0, 9_999_999_999,
         );
 
         s.env.set_caller(s.coord_acct);
@@ -715,7 +720,7 @@ mod tests {
             .create_task("test".to_string(), false);
 
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.user_acct, &s.agent_acct, price, NONCE, 0, 9_999_999_999,
+            &s.env, s.pkg_hash, &s.user_acct, &s.agent_acct, price, NONCE, 0, 9_999_999_999,
         );
 
         s.env.set_caller(s.coord_acct);
@@ -739,7 +744,7 @@ mod tests {
             .create_task("test".to_string(), false);
 
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.user_acct, &s.agent_acct, price, [0xBB; 32], 0, 9_999_999_999,
+            &s.env, s.pkg_hash, &s.user_acct, &s.agent_acct, price, [0xBB; 32], 0, 9_999_999_999,
         );
 
         s.env.set_caller(s.coord_acct);
@@ -764,7 +769,7 @@ mod tests {
             .create_task("test".to_string(), false);
 
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.user_acct, &s.agent_acct, price, NONCE, 0, 9_999_999_999,
+            &s.env, s.pkg_hash, &s.user_acct, &s.agent_acct, price, NONCE, 0, 9_999_999_999,
         );
 
         s.env.set_caller(s.agent_acct);
@@ -801,7 +806,7 @@ mod tests {
             .create_task("test".to_string(), false);
 
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.user_acct, &s.agent_acct, price, NONCE, 0, 9_999_999_999,
+            &s.env, s.pkg_hash, &s.user_acct, &s.agent_acct, price, NONCE, 0, 9_999_999_999,
         );
 
         s.env.set_caller(s.coord_acct);
@@ -850,7 +855,7 @@ mod tests {
 
         // Coordinator signs the authorization (from = coordinator)
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.coord_acct, &s.agent_acct, price,
+            &s.env, s.pkg_hash, &s.coord_acct, &s.agent_acct, price,
             NONCE, 0, 9_999_999_999,
         );
 
@@ -883,7 +888,7 @@ mod tests {
 
         // Sign as the user (wrong signer for a delegated task)
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.user_acct, &s.agent_acct, price,
+            &s.env, s.pkg_hash, &s.user_acct, &s.agent_acct, price,
             NONCE, 0, 9_999_999_999,
         );
 
@@ -907,7 +912,7 @@ mod tests {
             .create_task("test".to_string(), true);
 
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.coord_acct, &s.agent_acct, price,
+            &s.env, s.pkg_hash, &s.coord_acct, &s.agent_acct, price,
             NONCE, 0, 9_999_999_999,
         );
 
@@ -933,7 +938,7 @@ mod tests {
             .create_task("test".to_string(), true);
 
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.coord_acct, &s.agent_acct, price,
+            &s.env, s.pkg_hash, &s.coord_acct, &s.agent_acct, price,
             NONCE, 0, 9_999_999_999,
         );
 
@@ -959,7 +964,7 @@ mod tests {
             .create_task("test".to_string(), true);
 
         let (pub_key, sig) = sign_hire_auth(
-            &s.env, &s.coord_acct, &s.agent_acct, price,
+            &s.env, s.pkg_hash, &s.coord_acct, &s.agent_acct, price,
             NONCE, 0, 9_999_999_999,
         );
 
@@ -978,7 +983,7 @@ mod tests {
         let agent2 = s.env.get_account(3);
 
         let (_, sig2) = sign_hire_auth(
-            &s.env, &s.coord_acct, &agent2, price,
+            &s.env, s.pkg_hash, &s.coord_acct, &agent2, price,
             NONCE, 0, 9_999_999_999,
         );
 
@@ -987,5 +992,91 @@ mod tests {
             task_id, agent2, price, 0, 9_999_999_999, NONCE, pub_key, sig2,
         );
         assert!(result.is_err(), "nonce reuse must revert even on delegated tasks");
+    }
+
+    // ── Security & integrity regression tests ─────────────────────────────
+
+    #[test]
+    fn test_forged_keypair_with_victim_from_reverts() {
+        let mut s = setup();
+        let price = U512::from(1_000_000_000u64);
+
+        s.env.set_caller(s.user_acct);
+        let task_id = s.coordinator
+            .with_tokens(U512::from(3_000_000_000u64))
+            .create_task("non-delegated task".to_string(), false);
+
+        let domain = x402::guildnet_domain(CHAIN_NAME, s.pkg_hash);
+        let digest = x402::compute_auth_digest(
+            &domain,
+            x402::address_to_bytes32(&s.user_acct),
+            x402::address_to_bytes32(&s.agent_acct),
+            u512_to_bytes32(&price),
+            0,
+            9_999_999_999,
+            NONCE,
+        );
+        let msg = Bytes::from(digest.to_vec());
+        let forged_pk = s.env.public_key(&s.coord_acct);
+        let forged_sig = s.env.sign_message(&msg, &s.coord_acct);
+
+        s.env.set_caller(s.coord_acct);
+        let result = s.coordinator.try_hire_agent(
+            task_id, s.agent_acct, price, 0, 9_999_999_999, NONCE, forged_pk, forged_sig,
+        );
+        assert!(result.is_err(), "forged keypair signing victim's from_hash must revert");
+    }
+
+    #[test]
+    fn test_complete_increments_registry_tasks_completed() {
+        let mut s = setup();
+        let price = U512::from(1_000_000_000u64);
+
+        s.env.set_caller(s.user_acct);
+        let task_id = s.coordinator
+            .with_tokens(U512::from(3_000_000_000u64))
+            .create_task("check registry counter".to_string(), true);
+
+        let (pub_key, sig) = sign_hire_auth(
+            &s.env, s.pkg_hash, &s.coord_acct, &s.agent_acct, price,
+            NONCE, 0, 9_999_999_999,
+        );
+        s.env.set_caller(s.coord_acct);
+        s.coordinator.hire_agent(
+            task_id, s.agent_acct, price, 0, 9_999_999_999, NONCE, pub_key, sig,
+        );
+        s.coordinator.complete_task(task_id, Some("abc".to_string()));
+
+        let record = s.registry.get_agent(s.agent_acct).unwrap();
+        assert_eq!(record.tasks_completed, 1);
+        assert_eq!(record.reputation_score, 9900);
+    }
+
+    #[test]
+    fn test_flag_agent_failure_requires_completed_and_once_only() {
+        let mut s = setup();
+        let price = U512::from(1_000_000_000u64);
+
+        s.env.set_caller(s.user_acct);
+        let task_id = s.coordinator
+            .with_tokens(U512::from(3_000_000_000u64))
+            .create_task("dispute test".to_string(), true);
+
+        let (pub_key, sig) = sign_hire_auth(
+            &s.env, s.pkg_hash, &s.coord_acct, &s.agent_acct, price,
+            NONCE, 0, 9_999_999_999,
+        );
+        s.env.set_caller(s.coord_acct);
+        s.coordinator.hire_agent(
+            task_id, s.agent_acct, price, 0, 9_999_999_999, NONCE, pub_key, sig,
+        );
+
+        assert!(s.coordinator.try_flag_agent_failure(task_id, s.agent_acct).is_err());
+
+        s.coordinator.complete_task(task_id, None);
+        s.coordinator.flag_agent_failure(task_id, s.agent_acct);
+        assert_eq!(s.reputation.get_score(s.agent_acct), 3333);
+
+        assert!(s.coordinator.try_flag_agent_failure(task_id, s.agent_acct).is_err());
     }
 }

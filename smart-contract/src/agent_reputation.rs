@@ -33,6 +33,8 @@ pub struct ReputationData {
 
 #[odra::module(errors = Error, events = [ReputationRecorded])]
 pub struct AgentReputation {
+    /// Contract deployer / admin — only owner may configure coordinator & registry
+    owner: Var<Address>,
     /// Only this address may call record_completion / record_failure
     coordinator: Var<Option<Address>>,
     /// AgentRegistry contract — receives score push-backs
@@ -46,6 +48,7 @@ impl AgentReputation {
     // ── Initialiser ───────────────────────────────────────────────────────
 
     pub fn init(&mut self) {
+        self.owner.set(self.env().caller());
         self.coordinator.set(None);
         self.registry.set(None);
     }
@@ -53,8 +56,9 @@ impl AgentReputation {
     // ── One-time configuration ────────────────────────────────────────────
 
     /// Wire in the TaskCoordinator and AgentRegistry addresses.
-    /// Called once from the deploy script; reverts on any subsequent call.
+    /// Restricted to deployer/owner; reverts on any subsequent call.
     pub fn configure(&mut self, coordinator: Address, registry: Address) {
+        self.only_owner();
         if self.coordinator.get_or_default().is_some() {
             self.env().revert(Error::AlreadyConfigured);
         }
@@ -65,6 +69,7 @@ impl AgentReputation {
     /// Configure only the coordinator, without a registry (useful for unit tests
     /// and standalone deployments where score push-back is not needed).
     pub fn configure_no_registry(&mut self, coordinator: Address) {
+        self.only_owner();
         if self.coordinator.get_or_default().is_some() {
             self.env().revert(Error::AlreadyConfigured);
         }
@@ -75,7 +80,7 @@ impl AgentReputation {
     // ── Called by TaskCoordinator (restricted) ────────────────────────────
 
     /// Record a successful task completion for `agent`.
-    /// Recomputes score and pushes it back to AgentRegistry.
+    /// Recomputes score and pushes both score and completion count back to AgentRegistry.
     pub fn record_completion(&mut self, agent: Address, task_id: u64) {
         self.only_coordinator();
         let mut data = self.get_or_default(agent);
@@ -84,7 +89,7 @@ impl AgentReputation {
         data.last_updated = self.env().get_block_time();
         self.reputation.set(&agent, data.clone());
 
-        self.push_score_to_registry(agent, data.score);
+        self.push_completion_to_registry(agent, data.score);
 
         self.env().emit_event(ReputationRecorded {
             agent,
@@ -136,13 +141,24 @@ impl AgentReputation {
 
     // ── Internal helpers ──────────────────────────────────────────────────
 
-    fn only_coordinator(&self) {
-        if let Some(coord) = self.coordinator.get_or_default() {
-            if self.env().caller() != coord {
-                self.env().revert(Error::NotCoordinator);
-            }
+    fn only_owner(&self) {
+        let owner = self
+            .owner
+            .get()
+            .unwrap_or_revert_with(&self.env(), Error::NotOwner);
+        if self.env().caller() != owner {
+            self.env().revert(Error::NotOwner);
         }
-        // If coordinator not yet configured, allow open access (bootstrap only)
+    }
+
+    fn only_coordinator(&self) {
+        let coord = self
+            .coordinator
+            .get_or_default()
+            .unwrap_or_revert_with(&self.env(), Error::NotConfigured);
+        if self.env().caller() != coord {
+            self.env().revert(Error::NotCoordinator);
+        }
     }
 
     fn get_or_default(&self, agent: Address) -> ReputationData {
@@ -152,6 +168,14 @@ impl AgentReputation {
             score: 5000,
             last_updated: 0,
         })
+    }
+
+    fn push_completion_to_registry(&self, agent: Address, score: u32) {
+        if let Some(reg_addr) = self.registry.get_or_default() {
+            let mut reg = AgentRegistryContractRef::new(self.env(), reg_addr);
+            reg.update_reputation(agent, score);
+            reg.record_task_completion(agent);
+        }
     }
 
     fn push_score_to_registry(&self, agent: Address, score: u32) {
@@ -187,6 +211,8 @@ impl AgentReputation {
 pub enum Error {
     NotCoordinator    = 10,
     AlreadyConfigured = 11,
+    NotOwner          = 12,
+    NotConfigured     = 13,
 }
 
 // ── Events ────────────────────────────────────────────────────────────────────

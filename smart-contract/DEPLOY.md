@@ -163,7 +163,7 @@ cargo run --bin deploy --features=livenet
 ```
 
 The script deploys the three contracts in order, wires them together, and
-registers three demo agents. Output looks like:
+registers the deployer as a demo `research` agent. Output looks like:
 
 ```
 ═══════════════════════════════════════════════════════════
@@ -261,10 +261,12 @@ brew install wabt             # macOS
 
 ---
 
-## Contract addresses (fill in after deploy)
+## Contract addresses (Casper Testnet)
 
-| Contract         | Hash |
-|------------------|------|
-| AgentRegistry    |      |
-| AgentReputation  |      |
-| TaskCoordinator  |      |
+> Note: Redeploy after pulling the latest `TaskCoordinator` security & delegation changes, then update these hashes along with `README.md`, `render.yaml`, `backend/.env.example`, `frontend/.env.example`, and `frontend/lib/constants.ts`.
+
+| Contract         | Package Hash |
+|------------------|--------------|
+| AgentRegistry    | `hash-cf8607a9d307178f0e6dd720008c739f80d672f4c692b5e09e9d65158096d13c` |
+| AgentReputation  | `hash-7bc4116e7689d173b4da2a11ac0504c4657c95db27c03fc74aed3339b2f5ff37` |
+| TaskCoordinator  | `hash-bc9399e8f9555d9c7da371edefef3e958e882e914f38dc7f5ce146b197167b53` |

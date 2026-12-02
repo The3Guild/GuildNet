@@ -1,4 +1,4 @@
-use odra::casper_types::{PublicKey, Signature};
+use odra::casper_types::{crypto, PublicKey, Signature};
 use odra::prelude::Address;
 use casper_eip_712::prelude::*;
 use casper_eip_712::casper_native::TransferAuthorization;
@@ -35,6 +35,10 @@ pub fn compute_auth_digest(
     hash_typed_data(domain, &auth)
 }
 
+/// Verify an EIP-712 `TransferAuthorization` signature and confirm that
+/// `public_key`'s Casper AccountHash matches `from`.
+///
+/// Supports both Ed25519 and Secp256k1 via `odra::casper_types::crypto::verify`.
 pub fn verify_auth(
     domain: &DomainSeparator,
     from: [u8; 32],
@@ -46,46 +50,44 @@ pub fn verify_auth(
     public_key: &PublicKey,
     signature: &Signature,
 ) -> bool {
+    if public_key.to_account_hash().value() != from {
+        return false;
+    }
     let digest = compute_auth_digest(domain, from, to, value, valid_after, valid_before, nonce);
-    match (public_key, signature) {
-        (PublicKey::Ed25519(vk), Signature::Ed25519(sig)) => {
-            use ed25519_dalek::Verifier;
-            vk.verify(&digest, sig).is_ok()
-        }
-        _ => false,
-    }
+    crypto::verify(&digest, signature, public_key).is_ok()
 }
 
-pub fn address_to_account_hash(addr: &Address) -> [u8; 32] {
+/// Extract the raw 32-byte identifier from a Casper `Address` (AccountHash or ContractPackageHash).
+pub fn address_to_bytes32(addr: &Address) -> [u8; 32] {
     match addr {
-        Address::Account(ah) => {
-            let mut buf = [0u8; 32];
-            buf.copy_from_slice(ah.as_ref());
-            buf
-        }
-        Address::Contract(_) => [0u8; 32],
+        Address::Account(ah) => ah.value(),
+        Address::Contract(cph) => cph.value(),
     }
 }
 
-pub fn u256_to_bytes32(value: &odra::casper_types::U256) -> [u8; 32] {
-    let mut buf = [0u8; 32];
-    value.to_big_endian(&mut buf);
-    buf
+/// Backward-compatible alias for `address_to_bytes32`.
+pub fn address_to_account_hash(addr: &Address) -> [u8; 32] {
+    address_to_bytes32(addr)
 }
 
-/// Convert raw signature bytes (with or without Ed25519 tag) to a Casper `Signature`.
-/// The Odra test signer emits the tag byte (0x01 for Ed25519) + 64-byte sig = 65 bytes.
-pub fn raw_ed25519_to_signature(raw: &[u8]) -> Option<Signature> {
-    let bytes = if raw.len() == 65 && raw[0] == 0x01 {
-        &raw[1..]
-    } else if raw.len() == 64 {
-        raw
+/// Convert raw signature bytes (with or without algorithm tag) to a Casper `Signature`.
+/// Supports:
+/// - 65-byte tagged Casper signature (0x01 Ed25519 or 0x02 Secp256k1 via `FromBytes`)
+/// - 64-byte untagged raw Ed25519 signature
+pub fn raw_bytes_to_signature(raw: &[u8]) -> Option<Signature> {
+    if raw.len() == 64 {
+        let mut arr = [0u8; 64];
+        arr.copy_from_slice(raw);
+        Some(Signature::Ed25519(arr.into()))
     } else {
-        return None;
-    };
-    let mut arr = [0u8; 64];
-    arr.copy_from_slice(bytes);
-    Some(Signature::Ed25519(arr.into()))
+        use odra::casper_types::bytesrepr::FromBytes;
+        FromBytes::from_bytes(raw).ok().map(|(sig, _)| sig)
+    }
+}
+
+/// Backward-compatible alias for `raw_bytes_to_signature`.
+pub fn raw_ed25519_to_signature(raw: &[u8]) -> Option<Signature> {
+    raw_bytes_to_signature(raw)
 }
 
 #[cfg(test)]
@@ -114,7 +116,7 @@ mod tests {
         let env = odra_test::env();
         let sender = env.get_account(0);
         let public_key = env.public_key(&sender);
-        let from_hash = address_to_account_hash(&sender);
+        let from_hash = address_to_bytes32(&sender);
 
         let to_hash = [0x22; 32];
         let value = [0u8; 32];
@@ -124,10 +126,19 @@ mod tests {
         let digest = compute_auth_digest(&domain, from_hash, to_hash, value, 0, 9_999_999_999, nonce);
         let msg = Bytes::from(digest.to_vec());
         let sig_raw = env.sign_message(&msg, &sender);
-        let sig = raw_ed25519_to_signature(sig_raw.as_ref()).unwrap();
+        let sig = raw_bytes_to_signature(sig_raw.as_ref()).unwrap();
 
         assert!(verify_auth(
             &domain, from_hash, to_hash, value, 0, 9_999_999_999, nonce, &public_key, &sig,
+        ));
+
+        // Forged keypair signing the exact same digest with victim's `from_hash` MUST fail!
+        let attacker = env.get_account(1);
+        let attacker_pk = env.public_key(&attacker);
+        let attacker_sig_raw = env.sign_message(&msg, &attacker);
+        let attacker_sig = raw_bytes_to_signature(attacker_sig_raw.as_ref()).unwrap();
+        assert!(!verify_auth(
+            &domain, from_hash, to_hash, value, 0, 9_999_999_999, nonce, &attacker_pk, &attacker_sig,
         ));
 
         let wrong_value = {

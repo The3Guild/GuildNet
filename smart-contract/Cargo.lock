@@ -1213,6 +1213,7 @@ version = "0.1.0"
 dependencies = [
  "casper-eip-712",
  "ed25519-dalek",
+ "hex",
  "odra",
  "odra-build",
  "odra-casper-livenet-env",
