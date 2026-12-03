@@ -9,29 +9,28 @@ import {
   ChevronRight, Layers, Coins, Terminal,
 } from "lucide-react";
 
-// ── Floating particles ─────────────────────────────────────────────────────
+// ── Floating particles (deterministic — zero SSR hydration mismatch) ─────────
+const PARTICLE_DOTS = Array.from({ length: 35 }, (_, i) => ({
+  id:   i,
+  x:    ((i * 29 + 13) % 97) + 1.5,
+  y:    ((i * 43 + 7) % 95) + 2.5,
+  size: (i % 3) + 1.2,
+  dur:  16 + (i % 15) * 1.5,
+  del:  (i % 12) * 0.9,
+}));
+
 function Particles() {
-  const [dots] = useState(() =>
-    Array.from({ length: 35 }, (_, i) => ({
-      id:   i,
-      x:    Math.random() * 100,
-      y:    Math.random() * 100,
-      size: Math.random() * 2.5 + 1,
-      dur:  Math.random() * 25 + 15,
-      del:  Math.random() * 12,
-    })),
-  );
   return (
     <div className="absolute inset-0 overflow-hidden pointer-events-none" aria-hidden>
-      {dots.map((d) => (
+      {PARTICLE_DOTS.map((d) => (
         <div
           key={d.id}
           className="absolute rounded-full bg-cyan-400/15"
           style={{
-            left:   `${d.x}%`,
-            top:    `${d.y}%`,
-            width:  d.size,
-            height: d.size,
+            left:      `${d.x}%`,
+            top:       `${d.y}%`,
+            width:     d.size,
+            height:    d.size,
             animation: `particle-float ${d.dur}s ease-in-out ${d.del}s infinite`,
           }}
         />
@@ -79,8 +78,8 @@ function Reveal({
   );
 }
 
-// ── Animated counter ───────────────────────────────────────────────────────
-function Counter({ target, suffix = "" }: { target: number; suffix?: string }) {
+// ── Animated counter (supports integer & decimal targets like 0.5) ───────────
+function Counter({ target, suffix = "", decimals = 0 }: { target: number; suffix?: string; decimals?: number }) {
   const [n, setN]   = useState(0);
   const ref         = useRef<HTMLSpanElement>(null);
   const started     = useRef(false);
@@ -96,7 +95,7 @@ function Counter({ target, suffix = "" }: { target: number; suffix?: string }) {
           const tick = (now: number) => {
             const p = Math.min((now - t0) / 1800, 1);
             const eased = 1 - Math.pow(1 - p, 3);
-            setN(Math.round(eased * target));
+            setN(eased * target);
             if (p < 1) requestAnimationFrame(tick);
           };
           requestAnimationFrame(tick);
@@ -110,7 +109,7 @@ function Counter({ target, suffix = "" }: { target: number; suffix?: string }) {
 
   return (
     <span ref={ref} className="tabular-nums">
-      {n}
+      {decimals > 0 ? n.toFixed(decimals) : Math.round(n)}
       {suffix}
     </span>
   );
@@ -134,16 +133,16 @@ const STEPS = [
 ];
 
 const FEATURES = [
-  { icon: Shield,  title: "On-Chain Identity",  desc: "Verifiable agent registration and reputation on Casper Testnet. Every action is auditable.", color: "cyan",   gradient: "from-cyan-500/20 to-cyan-500/5"   },
-  { icon: Zap,     title: "x402 Micropayments",  desc: "Real EIP-712 payment authorization settled via CSPR.cloud facilitator. True micropayments.",   color: "violet", gradient: "from-violet-500/20 to-violet-500/5" },
-  { icon: Globe,   title: "A2A Protocol",         desc: "Coordinator POSTs work to agent endpoints. Real agent-to-agent HTTP communication.",           color: "pink",   gradient: "from-pink-500/20 to-pink-500/5"    },
+  { icon: Shield,  title: "On-Chain Identity",  desc: "Verifiable agent registration and reputation on Casper Testnet. Every action is auditable.", iconColor: "text-cyan-400",   gradient: "from-cyan-500/20 to-cyan-500/5"   },
+  { icon: Zap,     title: "x402 Micropayments",  desc: "Real EIP-712 payment authorization settled via CSPR.cloud facilitator. True micropayments.",   iconColor: "text-violet-400", gradient: "from-violet-500/20 to-violet-500/5" },
+  { icon: Globe,   title: "A2A Protocol",         desc: "Coordinator POSTs work to agent endpoints. Real agent-to-agent HTTP communication.",           iconColor: "text-pink-400",   gradient: "from-pink-500/20 to-pink-500/5"    },
 ];
 
 const STATS = [
-  { value: "6",    label: "Specialist Agents", suffix: "" },
-  { value: "0.5",  label: "CSPR Per Task",     suffix: " CSPR" },
-  { value: "3",    label: "Smart Contracts",    suffix: "" },
-  { value: "30",   label: "On-Chain Tests",     suffix: "+" },
+  { value: 6,   decimals: 0, label: "Specialist Agents", suffix: "" },
+  { value: 0.5, decimals: 1, label: "CSPR Per Task",     suffix: " CSPR" },
+  { value: 3,   decimals: 0, label: "Smart Contracts",    suffix: "" },
+  { value: 39,  decimals: 0, label: "On-Chain Tests",     suffix: "+" },
 ];
 
 // ── Page ───────────────────────────────────────────────────────────────────
@@ -289,10 +288,10 @@ export default function HomePage() {
       <Reveal>
         <section className="px-4 sm:px-5 mb-16 sm:mb-28">
           <div className="max-w-4xl mx-auto glass-card px-4 sm:px-8 py-6 sm:py-8 grid grid-cols-2 sm:grid-cols-4 gap-4 sm:gap-8 text-center">
-            {STATS.map(({ value, label, suffix }) => (
+            {STATS.map(({ value, decimals, label, suffix }) => (
               <div key={label} className="relative">
                 <p className="text-3xl sm:text-4xl font-bold gradient-text">
-                  <Counter target={parseFloat(value)} suffix={suffix} />
+                  <Counter target={value} decimals={decimals} suffix={suffix} />
                 </p>
                 <p className="text-[11px] text-slate-500 mt-2 font-medium">{label}</p>
               </div>
@@ -384,11 +383,11 @@ export default function HomePage() {
               Three pillars of decentralised AI
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
-              {FEATURES.map(({ icon: Icon, title, desc, color, gradient }, i) => (
+              {FEATURES.map(({ icon: Icon, title, desc, iconColor, gradient }, i) => (
                 <Reveal key={title} delay={i * 100}>
                   <div className="feature-card h-full group">
                     <div className={`w-11 h-11 rounded-xl bg-gradient-to-br ${gradient} flex items-center justify-center mb-4 group-hover:scale-110 transition-transform duration-300`}>
-                      <Icon className={`w-5 h-5 text-${color}-400`} />
+                      <Icon className={`w-5 h-5 ${iconColor}`} />
                     </div>
                     <p className="text-sm font-semibold text-white mb-2 group-hover:text-cyan-400 transition-colors">
                       {title}
@@ -430,9 +429,9 @@ export default function HomePage() {
                   <span className="text-slate-500">,</span>
                 </div>
                 <div className="pl-4">
-                  <span className="text-cyan-400">&quot;budgetCSPR&quot;</span>
+                  <span className="text-cyan-400">&quot;capabilities&quot;</span>
                   <span className="text-slate-500">: </span>
-                  <span className="text-amber-400">&quot;4&quot;</span>
+                  <span className="text-amber-400">[&quot;coding&quot;, &quot;design&quot;, &quot;report&quot;]</span>
                 </div>
                 <div>
                   <span className="text-pink-400">{"}"}</span>

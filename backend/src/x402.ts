@@ -1,27 +1,30 @@
 /**
- * x402.ts — Casper x402 payment client
+ * x402.ts — Casper EIP-712 signing & x402 Facilitator client
  *
- * Implements the full x402 payment flow using the official
- * @make-software/casper-x402 SDK and CSPR.cloud facilitator:
+ * Explicitly separates the two distinct EIP-712 domains:
  *
- *   1. Build a PaymentRequirements object for an agent payment
- *   2. Sign a TransferAuthorization via EIP-712 using the coordinator key
- *   3. POST /verify to the CSPR.cloud facilitator (off-chain check)
- *   4. POST /settle to execute the CEP-18 token transfer on Casper
+ * 1. TaskCoordinator (on-chain native CSPR escrow):
+ *    - Domain:  { name: "GuildNet", version: "1", chain_name, contract_package_hash: <TaskCoordinator> }
+ *    - Struct:  TransferAuthorization(bytes32 from,bytes32 to,uint256 value,uint64 valid_after,uint64 valid_before,bytes32 nonce)
+ *    - Computed via @casper-ecosystem/casper-eip-712 to match smart-contract/src/x402.rs byte-for-byte.
  *
- * The payment flow runs entirely without the payer needing to hold CSPR
- * for gas — the facilitator pays gas (motes) on their behalf.
- *
- * References:
- *   https://docs.cspr.cloud/x402-facilitator-api/reference
- *   https://github.com/make-software/casper-x402
+ * 2. CSPR.cloud x402 Facilitator (direct CEP-18 WCSPR transfer):
+ *    - Domain:  { name: "Wrapped CSPR", version: "1", chain_name: "casper:casper-test", contract_package_hash: <WCSPR> }
+ *    - Struct:  TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)
+ *    - Used for optional direct user-to-agent payments via /x402/prepare → CSPR.click → /x402/submit.
  */
 
 import crypto from "crypto";
 import { keccak_256 } from "@noble/hashes/sha3";
+import {
+  CASPER_DOMAIN_TYPES,
+  TransferAuthorizationTypes,
+  buildDomain,
+  hashTypedData,
+} from "@casper-ecosystem/casper-eip-712";
 import { config } from "./config";
 
-// ── Types mirroring @make-software/casper-x402 exact scheme ──────────────────
+// ── Types ─────────────────────────────────────────────────────────────────────
 
 export interface ExactCasperAuthorization {
   from:         string;   // payer account-hash  "00<64 hex>"
@@ -68,11 +71,11 @@ export interface PaymentRequirements {
 }
 
 export interface SettleResult {
-  success:      boolean;
-  transaction:  string;   // Casper deploy hash (64 hex chars)
-  network:      string;
-  payer:        string;
-  errorReason?: string;
+  success:       boolean;
+  transaction:   string;
+  network:       string;
+  payer:         string;
+  errorReason?:  string;
   errorMessage?: string;
 }
 
@@ -82,57 +85,70 @@ export interface SignedAuthorization {
   authorization: ExactCasperAuthorization;
 }
 
-// ── EIP-712 typed-data hashing (Casper flavour) ───────────────────────────────
-//
-// Casper x402 uses EIP-712 structured-data signing:
-//   domain  = { name, version }
-//   message = TransferAuthorization { from, to, value, validAfter, validBefore, nonce }
-//
-// All values are ABI-encoded as 32-byte chunks and hashed with keccak256.
-// We use Node's built-in crypto for SHA-3/keccak because the casper-js-sdk
-// signs raw digests directly.
+export interface SettleX402Result {
+  hash:        string;
+  from:        string;
+  to:          string;
+  amount:      string;
+  resourceUrl: string;
+}
+
+// ── Validation & encoding helpers ────────────────────────────────────────────
+
+const ACCOUNT_HASH_RE = /^00[0-9a-f]{64}$/i;
+
+export function isValidAccountHash(hash: string): boolean {
+  return ACCOUNT_HASH_RE.test(hash);
+}
 
 function keccak256(data: Buffer): Buffer {
   return Buffer.from(keccak_256(data));
 }
 
+function stripAccountPrefix(value: string): string {
+  const clean = value.replace(/^0x/i, "").replace(/^account-hash-/i, "");
+  return clean.length === 66 && clean.startsWith("00") ? clean.slice(2) : clean;
+}
+
 function encodeBytes32(value: string): Buffer {
-  // Left-pad hex string to 32 bytes
-  const hex = value.startsWith("0x") ? value.slice(2) : value;
+  const hex = value.replace(/^0x/i, "");
   return Buffer.from(hex.padStart(64, "0"), "hex");
 }
 
 function encodeUint256(value: string): Buffer {
   const n = BigInt(value);
-  const hex = n.toString(16).padStart(64, "0");
-  return Buffer.from(hex, "hex");
+  return Buffer.from(n.toString(16).padStart(64, "0"), "hex");
 }
 
 function encodeAddress(value: string): Buffer {
-  // Casper account hash: "00<64 hex>" — strip the "00" prefix for encoding
-  const hex = value.startsWith("00") ? value.slice(2) : value;
-  return Buffer.from(hex.padStart(64, "0"), "hex");
+  return Buffer.from(stripAccountPrefix(value).padStart(64, "0"), "hex");
 }
 
-// ── Coordinator key loading (shared between x402 + coordinator) ──────────────
+/**
+ * Convert a Casper public key hex ("01..." or "02...") to a "00<64hex>" account hash.
+ */
+export async function publicKeyToAccountHash(publicKeyHex: string): Promise<string> {
+  const casper = await import("casper-js-sdk");
+  const { PublicKey } = (casper as any).default ?? casper;
+  const pubKey = PublicKey.fromHex(publicKeyHex.trim());
+  return "00" + pubKey.accountHash().toHex();
+}
+
+// ── Coordinator key loading ──────────────────────────────────────────────────
 
 interface CoordinatorKey {
-  key:        any;
-  publicKey:  any;
+  key:         any;
+  publicKey:   any;
   accountHash: string; // "00" + 64 hex
 }
 
 let _cachedKey: CoordinatorKey | null = null;
 
-/**
- * Load the coordinator private key from disk (cached after first call).
- * Used by both x402 settlement and coordinator contract calls.
- */
 export async function loadCoordinatorKey(): Promise<CoordinatorKey> {
   if (_cachedKey) return _cachedKey;
 
   const casper = await import("casper-js-sdk");
-  const { KeyAlgorithm, PrivateKey } = casper.default ?? casper;
+  const { KeyAlgorithm, PrivateKey } = (casper as any).default ?? casper;
   const fs = await import("fs/promises");
 
   let pem: string;
@@ -140,13 +156,13 @@ export async function loadCoordinatorKey(): Promise<CoordinatorKey> {
     pem = await fs.readFile(config.coordinatorKeyPath, "utf-8");
   } catch {
     throw new Error(
-      `[x402] Coordinator key not found at ${config.coordinatorKeyPath}. Generate one with: casper-client keygen ${config.coordinatorKeyPath.replace("/secret_key.pem", "")}`
+      `[x402] Coordinator key not found at ${config.coordinatorKeyPath}. Generate one with: casper-client keygen ${config.coordinatorKeyPath.replace("/secret_key.pem", "")}`,
     );
   }
   const algo = config.coordinatorKeyAlgo === "secp256k1"
     ? KeyAlgorithm.SECP256K1
     : KeyAlgorithm.ED25519;
-  let key: InstanceType<typeof PrivateKey>;
+  let key: any;
   try {
     key = PrivateKey.fromPem(pem, algo);
   } catch {
@@ -158,68 +174,88 @@ export async function loadCoordinatorKey(): Promise<CoordinatorKey> {
   return _cachedKey;
 }
 
-/**
- * Return the coordinator's payer account hash ("00" + 64 hex).
- * Convenience wrapper over loadCoordinatorKey().
- */
 export async function getPayerAccountHash(): Promise<string> {
   const { accountHash } = await loadCoordinatorKey();
   return accountHash;
 }
 
+// ── 1. TaskCoordinator EIP-712 digest & signing (matches smart-contract/src/x402.rs) ──
+
 /**
- * Build an EIP-712 digest AND sign it with the coordinator key.
- * Returns the signature, public key, and authorization together.
- *
- * This consolidates the signing logic used by both settleX402Payment()
- * and coordinator.ts hireAndPay().
+ * Compute the exact 32-byte EIP-712 digest verified by `TaskCoordinator.hire_agent`
+ * (`smart-contract/src/x402.rs`).
  */
-export async function signAuthorization(
+export function buildTaskCoordinatorDigest(
   auth: ExactCasperAuthorization,
+  chainName: string = config.casperChainName,
+  taskCoordinatorPackageHash?: string,
+): Buffer {
+  const pkgHex = (taskCoordinatorPackageHash ?? config.contracts.taskCoordinator)
+    .replace(/^hash-/i, "")
+    .replace(/^package-/i, "")
+    .replace(/^0x/i, "")
+    .padStart(64, "0");
+
+  const fromHex  = "0x" + stripAccountPrefix(auth.from).padStart(64, "0");
+  const toHex    = "0x" + stripAccountPrefix(auth.to).padStart(64, "0");
+  const nonceHex = "0x" + auth.nonce.replace(/^0x/i, "").padStart(64, "0");
+
+  const raw = hashTypedData(
+    buildDomain("GuildNet", "1", chainName, "0x" + pkgHex),
+    TransferAuthorizationTypes,
+    "TransferAuthorization",
+    {
+      from:         fromHex,
+      to:           toHex,
+      value:        BigInt(auth.value),
+      valid_after:  BigInt(auth.validAfter),
+      valid_before: BigInt(auth.validBefore),
+      nonce:        nonceHex,
+    },
+    { domainTypes: CASPER_DOMAIN_TYPES },
+  );
+
+  return Buffer.from(raw);
+}
+
+/**
+ * Sign a `TaskCoordinator.hire_agent` TransferAuthorization using the coordinator key.
+ */
+export async function signTaskCoordinatorAuth(
+  auth: ExactCasperAuthorization,
+  taskCoordinatorPackageHash?: string,
 ): Promise<SignedAuthorization> {
   const { key, publicKey } = await loadCoordinatorKey();
-
-  const digest    = buildEIP712Digest(
-    auth,
-    config.x402.tokenName,
-    config.x402.tokenVersion,
-    config.x402.network,
-    config.x402.assetPackage,
-  );
+  const digest = buildTaskCoordinatorDigest(auth, config.casperChainName, taskCoordinatorPackageHash);
   const signature = await key.signAndAddAlgorithmBytes(digest);
-  const sigHex    = Buffer.from(signature).toString("hex");
 
   return {
-    signature:     sigHex,
+    signature:     Buffer.from(signature).toString("hex"),
     publicKey:     publicKey.toHex(),
     authorization: auth,
   };
 }
 
+// ── 2. CSPR.cloud x402 Facilitator (CEP-18 WCSPR) digest & signing ──────────
+
 /**
- * Compute the EIP-712 typed-data hash for a Casper x402 TransferWithAuthorization.
- *
- * Uses the Casper-specific domain format (name, version, chain_name, contract_package_hash)
- * matching the @make-software/casper-x402 package and CSPR.cloud facilitator.
- *
- * When called with just (auth), uses config.x402 defaults.
+ * Compute the EIP-712 typed-data hash for CSPR.cloud x402 Facilitator
+ * (Wrapped CSPR `TransferWithAuthorization`).
  */
 export function buildEIP712Digest(
-  auth:             ExactCasperAuthorization,
-  tokenName?:       string,
-  tokenVersion?:    string,
-  network?:         string,
-  assetPackage?:    string,
+  auth:          ExactCasperAuthorization,
+  tokenName?:    string,
+  tokenVersion?: string,
+  network?:      string,
+  assetPackage?: string,
 ): Buffer {
-  // ── Domain type: Casper EIP-712 (name, version, chain_name, contract_package_hash) ──
   const DOMAIN_TYPE_HASH = keccak256(
     Buffer.from(
-      "EIP712Domain(string name,string version,string chain_name,bytes32 contract_package_hash)"
-    )
+      "EIP712Domain(string name,string version,string chain_name,bytes32 contract_package_hash)",
+    ),
   );
 
-  // Normalise asset hex: strip "0x" prefix and pad to 32 bytes (64 hex chars)
-  const assetHex = (assetPackage ?? config.x402.assetPackage).replace(/^0x/, "").padStart(64, "0");
+  const assetHex = (assetPackage ?? config.x402.assetPackage).replace(/^0x/i, "").padStart(64, "0");
   const resolvedName    = tokenName    ?? config.x402.tokenName;
   const resolvedVersion = tokenVersion ?? config.x402.tokenVersion;
   const resolvedNetwork = network      ?? config.x402.network;
@@ -231,15 +267,14 @@ export function buildEIP712Digest(
       keccak256(Buffer.from(resolvedVersion)),
       keccak256(Buffer.from(resolvedNetwork)),
       Buffer.from(assetHex, "hex"),
-    ])
+    ]),
   );
 
-  // ── Message type: TransferWithAuthorization (matching casper-x402) ────────────
   const TYPE_HASH = keccak256(
     Buffer.from(
       "TransferWithAuthorization(address from,address to,uint256 value," +
-      "uint256 validAfter,uint256 validBefore,bytes32 nonce)"
-    )
+      "uint256 validAfter,uint256 validBefore,bytes32 nonce)",
+    ),
   );
 
   const messageHash = keccak256(
@@ -251,24 +286,94 @@ export function buildEIP712Digest(
       encodeUint256(auth.validAfter),
       encodeUint256(auth.validBefore),
       encodeBytes32(auth.nonce),
-    ])
+    ]),
   );
 
-  // ── Final EIP-712 digest ──────────────────────────────────────────────────────
   return keccak256(
     Buffer.concat([
-      Buffer.from("1901", "hex"),   // EIP-712 prefix
+      Buffer.from("1901", "hex"),
       domainSeparator,
       messageHash,
-    ])
+    ]),
   );
+}
+
+/**
+ * Sign a CSPR.cloud x402 Facilitator WCSPR authorization with the coordinator key.
+ */
+export async function signAuthorization(
+  auth: ExactCasperAuthorization,
+): Promise<SignedAuthorization> {
+  const { key, publicKey } = await loadCoordinatorKey();
+
+  const digest = buildEIP712Digest(
+    auth,
+    config.x402.tokenName,
+    config.x402.tokenVersion,
+    config.x402.network,
+    config.x402.assetPackage,
+  );
+  const signature = await key.signAndAddAlgorithmBytes(digest);
+
+  return {
+    signature:     Buffer.from(signature).toString("hex"),
+    publicKey:     publicKey.toHex(),
+    authorization: auth,
+  };
+}
+
+/**
+ * Build CSPR.click `SignTypedDataParams` for a user-signed x402 WCSPR transfer.
+ */
+export function buildFacilitatorSignTypedDataParams(authorization: ExactCasperAuthorization) {
+  const domainTypes = [
+    { name: "name",                  type: "string" },
+    { name: "version",               type: "string" },
+    { name: "chain_name",            type: "string" },
+    { name: "contract_package_hash", type: "bytes32" },
+  ];
+
+  return {
+    typedData: {
+      domain: {
+        name:                  config.x402.tokenName,
+        version:               config.x402.tokenVersion,
+        chain_name:            config.x402.network,
+        contract_package_hash: config.x402.assetPackage,
+      },
+      types: {
+        EIP712Domain: domainTypes,
+        TransferWithAuthorization: [
+          { name: "from",        type: "address" },
+          { name: "to",          type: "address" },
+          { name: "value",       type: "uint256" },
+          { name: "validAfter",  type: "uint256" },
+          { name: "validBefore", type: "uint256" },
+          { name: "nonce",       type: "bytes32" },
+        ],
+      },
+      primaryType: "TransferWithAuthorization",
+      message: {
+        from:        authorization.from,
+        to:          authorization.to,
+        value:       authorization.value,
+        validAfter:  authorization.validAfter,
+        validBefore: authorization.validBefore,
+        nonce:       authorization.nonce,
+      },
+    },
+    options: {
+      domainTypes,
+      returnHashArtifacts: true,
+    },
+  };
 }
 
 // ── Facilitator HTTP calls ────────────────────────────────────────────────────
 
-async function facilitatorPost(endpoint: string, body: unknown): Promise<unknown> {
+export async function facilitatorPost(endpoint: string, body: unknown): Promise<unknown> {
   const res = await fetch(`${config.x402FacilitatorUrl}${endpoint}`, {
-    method:  "POST",
+    method: "POST",
     headers: {
       "Content-Type": "application/json",
       "Authorization": config.csprCloudAuthToken,
@@ -282,43 +387,9 @@ async function facilitatorPost(endpoint: string, body: unknown): Promise<unknown
   return res.json();
 }
 
-// ── Account-hash validation ────────────────────────────────────────────────────
-
-const ACCOUNT_HASH_RE = /^00[0-9a-f]{64}$/i;
-
 /**
- * Validate a Casper account hash.
- * Must be exactly "00" followed by 64 lowercase or uppercase hex characters (66 chars total).
- */
-function isValidAccountHash(hash: string): boolean {
-  return ACCOUNT_HASH_RE.test(hash);
-}
-
-// ── Main exported function ────────────────────────────────────────────────────
-
-export interface SettleX402Result {
-  hash:         string;   // Casper deploy hash
-  from:         string;   // payer account hash
-  to:           string;   // payee account hash
-  amount:       string;   // token amount in base units
-  resourceUrl:  string;
-}
-
-/**
- * Execute a real Casper x402 payment from the coordinator account to an agent.
- *
- * Steps:
- *   1. Load coordinator private key via shared loadCoordinatorKey()
- *   2. Build a TransferAuthorization (EIP-712 typed data)
- *   3. Sign the EIP-712 digest with the coordinator's key
- *   4. POST /verify — validate signature off-chain (no gas)
- *   5. POST /settle — submit CEP-18 transfer on Casper Testnet
- *   6. Return the full payment info for persistence
- *
- * @param payeeAccountHash  Casper account-hash of the agent being paid ("00<64hex>")
- * @param amountBaseUnits   Payment amount in token base units (e.g. "1000000000" = 1 WCSPR)
- * @param resourceUrl       URL label for the payment (e.g. the agent's endpoint)
- * @returns full payment info including deploy hash, from/to, and amount
+ * Execute a coordinator-funded x402 WCSPR payment via the CSPR.cloud facilitator.
+ * Note: Not called inside the native CSPR escrow loop (avoids double payment).
  */
 export async function settleX402Payment(
   payeeAccountHash: string,
@@ -327,44 +398,29 @@ export async function settleX402Payment(
 ): Promise<SettleX402Result> {
   if (!isValidAccountHash(payeeAccountHash)) {
     throw new Error(
-      `[x402] Invalid payTo account-hash: "${payeeAccountHash}" — must be "00" followed by 64 hex chars (${payeeAccountHash.length} chars total)`
+      `[x402] Invalid payTo account-hash: "${payeeAccountHash}" — must be "00" followed by 64 hex chars`,
     );
   }
 
-  // Load coordinator key via shared helper
   const coordinator = await loadCoordinatorKey();
   const payerAccountHash = coordinator.accountHash;
   const payerPublicKey   = coordinator.publicKey.toHex();
 
-  if (!isValidAccountHash(payerAccountHash)) {
-    throw new Error(
-      `[x402] Derived payer account-hash is invalid: "${payerAccountHash}" (${payerAccountHash.length} chars)`
-    );
-  }
-
-  // Build authorization
-  const now          = Math.floor(Date.now() / 1000);
-  const validAfter   = String(now - 60);
-  const validBefore  = String(now + config.x402.timeoutSeconds);
-  const nonce        = crypto.randomBytes(32).toString("hex");
+  const now         = Math.floor(Date.now() / 1000);
+  const validAfter  = String(now - 60);
+  const validBefore = String(now + config.x402.timeoutSeconds);
+  const nonce       = crypto.randomBytes(32).toString("hex");
 
   const authorization: ExactCasperAuthorization = {
-    from:        payerAccountHash,
-    to:          payeeAccountHash,
-    value:       amountBaseUnits,
+    from: payerAccountHash,
+    to:   payeeAccountHash,
+    value: amountBaseUnits,
     validAfter,
     validBefore,
     nonce,
   };
 
-  // Sign via shared helper
   const { signature: sigHex } = await signAuthorization(authorization);
-
-  const payload: ExactCasperPayload = {
-    signature:     sigHex,
-    publicKey:     payerPublicKey,
-    authorization,
-  };
 
   const paymentRequirements: PaymentRequirements = {
     scheme:            "exact",
@@ -377,7 +433,7 @@ export async function settleX402Payment(
       name:     config.x402.tokenName,
       version:  config.x402.tokenVersion,
       decimals: String(config.x402.tokenDecimals),
-      symbol:   "CSPR",
+      symbol:   "WCSPR",
     },
   };
 
@@ -392,11 +448,13 @@ export async function settleX402Payment(
       payTo:             payeeAccountHash,
       maxTimeoutSeconds: config.x402.timeoutSeconds,
     },
-    payload,
+    payload: {
+      signature: sigHex,
+      publicKey: payerPublicKey,
+      authorization,
+    },
   };
 
-  // Step 4: Verify off-chain
-  console.log(`[x402] Verifying payment: ${amountBaseUnits} → ${payeeAccountHash.slice(0, 12)}…`);
   const verifyResult = await facilitatorPost("/verify", {
     paymentPayload,
     paymentRequirements,
@@ -404,13 +462,10 @@ export async function settleX402Payment(
 
   if (!verifyResult.isValid) {
     throw new Error(
-      `[x402] Facilitator /verify rejected: ${verifyResult.invalidReason} — ${verifyResult.invalidMessage}`
+      `[x402] Facilitator /verify rejected: ${verifyResult.invalidReason} — ${verifyResult.invalidMessage}`,
     );
   }
-  console.log(`[x402] Verification passed`);
 
-  // Step 5: Settle on-chain
-  console.log(`[x402] Settling on Casper Testnet…`);
   const settleResult = await facilitatorPost("/settle", {
     paymentPayload,
     paymentRequirements,
@@ -418,12 +473,9 @@ export async function settleX402Payment(
 
   if (!settleResult.success) {
     throw new Error(
-      `[x402] Settlement failed: ${settleResult.errorReason} — ${settleResult.errorMessage}`
+      `[x402] Settlement failed: ${settleResult.errorReason} — ${settleResult.errorMessage}`,
     );
   }
-
-  console.log(`[x402] ✓ Settled. Deploy hash: ${settleResult.transaction}`);
-  console.log(`[x402] Explorer: https://testnet.cspr.live/deploy/${settleResult.transaction}`);
 
   return {
     hash:        settleResult.transaction,

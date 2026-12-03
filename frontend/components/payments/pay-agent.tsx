@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { useWallet } from "@/hooks/use-wallet";
 import { BACKEND_URL } from "@/lib/constants";
-import { shortenAddress } from "@/lib/utils";
 import { Loader2, CreditCard, ExternalLink, CheckCircle, AlertCircle } from "lucide-react";
 
 interface PayAgentProps {
@@ -25,17 +24,21 @@ export function PayAgent({ agentAccountHash, agentName, amountMotes, amountLabel
     setResult(null);
 
     try {
-      // Step 1: Prepare payment
+      // Step 1: Prepare payment bound to the connected user's wallet
       const prepRes = await fetch(`${BACKEND_URL}/x402/prepare`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          payerPublicKey:   address,
           payeeAccountHash: agentAccountHash,
           amountBaseUnits:  amountMotes,
           resourceUrl:      `https://guildnet.io/agents/pay/${agentAccountHash}`,
         }),
       });
-      if (!prepRes.ok) throw new Error(`Prepare failed: ${prepRes.status}`);
+      if (!prepRes.ok) {
+        const err = await prepRes.json().catch(() => ({}));
+        throw new Error(err.error ?? `Prepare failed: ${prepRes.status}`);
+      }
       const prepData = await prepRes.json();
 
       // Step 2: Sign via CSPR.click

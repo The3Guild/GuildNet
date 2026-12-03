@@ -1,51 +1,61 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { closeDb } from "../db";
 import { getSettlements, addSettlement, getSettlementsByAgent } from "../settlements";
 
-describe("settlements", () => {
-  it("getSettlements returns an array", () => {
-    const result = getSettlements();
-    expect(Array.isArray(result)).toBe(true);
+describe("SQLite-backed settlements", () => {
+  beforeEach(() => {
+    process.env.DB_PATH = ":memory:";
+    closeDb();
   });
 
-  it("addSettlement persists a record with all fields", () => {
-    const before = getSettlements().length;
+  afterEach(() => {
+    closeDb();
+  });
+
+  it("starts empty and persists escrow + x402 records", () => {
+    expect(getSettlements()).toEqual([]);
+
     addSettlement({
       hash:       "abc123".padEnd(64, "0"),
       from:       "00" + "a".repeat(64),
       to:         "00" + "b".repeat(64),
       amount:     "500000000",
       capability: "research",
-      taskId:     "test-1",
+      taskId:     "1",
+      rail:       "escrow",
     });
-    const after = getSettlements();
-    expect(after.length).toBe(before + 1);
-    const last = after[after.length - 1];
-    expect(last.hash).toBe("abc123".padEnd(64, "0"));
-    expect(last.from).toBe("00" + "a".repeat(64));
-    expect(last.to).toBe("00" + "b".repeat(64));
-    expect(last.amount).toBe("500000000");
-    expect(last.capability).toBe("research");
-    expect(last.taskId).toBe("test-1");
-    expect(last.timestamp).toBeDefined();
+
+    const all = getSettlements();
+    expect(all).toHaveLength(1);
+    expect(all[0].rail).toBe("escrow");
+    expect(all[0].amount).toBe("500000000");
+    expect(all[0].timestamp).toBeDefined();
   });
 
-  it("getSettlementsByAgent filters by recipient", () => {
+  it("filters settlements by recipient account hash", () => {
     const target = "00" + "c".repeat(64);
     addSettlement({
       hash:       "def456".padEnd(64, "0"),
       from:       "00" + "a".repeat(64),
       to:         target,
       amount:     "100000000",
-      capability: "coding",
-      taskId:     "test-2",
+      capability: "x402-direct",
+      taskId:     "user-initiated",
+      rail:       "x402",
     });
-    const filtered = getSettlementsByAgent(target);
-    expect(filtered.length).toBeGreaterThanOrEqual(1);
-    expect(filtered.every(s => s.to === target)).toBe(true);
-  });
+    addSettlement({
+      hash:       "999999".padEnd(64, "0"),
+      from:       "00" + "a".repeat(64),
+      to:         "00" + "d".repeat(64),
+      amount:     "200000000",
+      capability: "coding",
+      taskId:     "2",
+      rail:       "escrow",
+    });
 
-  it("getSettlementsByAgent returns empty for unknown hash", () => {
-    const result = getSettlementsByAgent("00" + "z".repeat(64));
-    expect(result.length).toBe(0);
+    const filtered = getSettlementsByAgent(target);
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].to).toBe(target);
+    expect(getSettlementsByAgent("00" + "f".repeat(64))).toHaveLength(0);
   });
 });

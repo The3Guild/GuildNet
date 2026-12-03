@@ -1,112 +1,115 @@
-import { execSync, spawn } from "child_process";
-import { mkdirSync, writeFileSync } from "fs";
-import { join, dirname } from "path";
-import { runArchitect, runCoder, runDesigner, runReviewer, type ProjectFile, type BuildPlan } from "./agents/builder.js";
+/**
+ * builder.ts — Safe AI project generator (no server-side shell execution)
+ *
+ * Generates multi-file project code + an optional standalone preview.html
+ * using Venice AI (architect → coder → designer → reviewer → static validator).
+ *
+ * Security:
+ * - Never runs `execSync` or `spawn` on LLM-generated commands (eliminates RCE).
+ * - Never writes generated files to the server filesystem (eliminates path traversal).
+ * - Validates relative file paths and imports in memory and returns files for
+ *   client-side viewing, download, and sandboxed iframe preview.
+ */
+
+import path from "path";
+import {
+  runArchitect,
+  runCoder,
+  runDesigner,
+  runReviewer,
+  type ProjectFile,
+  type BuildPlan,
+} from "./agents/builder";
 
 export interface BuildResult {
-  prompt: string;
-  plan: BuildPlan;
-  files: ProjectFile[];
-  outputDir: string;
+  prompt:   string;
+  plan:     BuildPlan;
+  files:    ProjectFile[];
+  html?:    string;
   buildLog: string;
-  success: boolean;
-  previewUrl?: string;
+  success:  boolean;
   attempts: number;
 }
 
-const usedPorts = new Set<number>();
-let nextPort = 4000;
-
-function getFreePort(): number {
-  while (usedPorts.has(nextPort)) nextPort++;
-  usedPorts.add(nextPort);
-  return nextPort++;
-}
-
-function writeFiles(outputDir: string, files: ProjectFile[]) {
-  for (const f of files) {
-    const fullPath = join(outputDir, f.path);
-    mkdirSync(dirname(fullPath), { recursive: true });
-    writeFileSync(fullPath, f.content, "utf8");
+/**
+ * Reject unsafe relative paths (path traversal, absolute paths, null bytes).
+ */
+export function sanitizeProjectPath(filePath: string): string | null {
+  if (!filePath || filePath.includes("\0") || filePath.includes("\\")) {
+    return null;
   }
-}
-
-function runCmd(cmd: string, cwd: string): string {
-  try {
-    return execSync(cmd, { cwd, timeout: 120_000, encoding: "utf8", stdio: "pipe" });
-  } catch (e: unknown) {
-    return (e as { stdout?: string; stderr?: string }).stdout ?? (e as Error).message;
+  const normalized = path.posix.normalize(filePath.trim());
+  if (
+    !normalized ||
+    normalized === "." ||
+    normalized.startsWith("/") ||
+    normalized.startsWith("..") ||
+    normalized.includes("/../")
+  ) {
+    return null;
   }
-}
-
-function startPreviewServer(outputDir: string, plan: BuildPlan, port: number): void {
-  let startCmd: string;
-  let args: string[];
-
-  if (plan.framework === "nextjs") {
-    startCmd = "node_modules/.bin/next";
-    args = ["dev", "-p", String(port)];
-  } else if (plan.framework.startsWith("vite")) {
-    startCmd = "node_modules/.bin/vite";
-    args = ["--port", String(port), "--host"];
-  } else {
-    runCmd("npm install --save-dev serve", outputDir);
-    startCmd = "node_modules/.bin/serve";
-    args = ["-l", String(port), "dist"];
-  }
-
-  const child = spawn(startCmd, args, {
-    cwd: outputDir,
-    detached: true,
-    stdio: "ignore",
-    env: { ...process.env, PORT: String(port), NODE_ENV: "development" },
-  });
-  child.unref();
-  console.log(`[Builder] Preview server started on port ${port} (pid ${child.pid})`);
+  return normalized;
 }
 
 /**
- * Validate a generated file for common issues.
- * Returns a list of problems found.
+ * Static validation of a generated file against the full generated file set.
  */
-function validateFile(file: ProjectFile): string[] {
+export function validateFile(file: ProjectFile, allPaths: Set<string>): string[] {
   const issues: string[] = [];
-  const { path, content } = file;
+  const { path: filePath, content } = file;
 
-  // Skip validation for config files
-  if (path.endsWith(".json") || path.endsWith(".config.js") || path.endsWith(".config.ts")) {
+  if (filePath.endsWith(".json")) {
+    try {
+      JSON.parse(content);
+    } catch (e) {
+      issues.push(`Invalid JSON: ${(e as Error).message}`);
+    }
     return issues;
   }
 
-  // Check for markdown fences that weren't stripped
+  if (filePath.endsWith(".config.js") || filePath.endsWith(".config.ts")) {
+    return issues;
+  }
+
   if (content.startsWith("```") || content.includes("```\n")) {
     issues.push("Contains unstripped markdown code fences");
   }
 
-  // Check for common placeholder patterns
   if (/\bTODO\b/.test(content) && content.length < 100) {
     issues.push("File is just a TODO placeholder");
   }
 
-  // Check for empty files
   if (content.trim().length === 0) {
     issues.push("File is empty");
   }
 
-  // Check for broken imports in TS/TSX files
-  if (/\.(ts|tsx)$/.test(path)) {
+  // Check relative imports resolve to a generated file
+  if (/\.(ts|tsx|js|jsx)$/.test(filePath)) {
+    const dir = path.posix.dirname(filePath);
     const importMatches = content.matchAll(/from\s+["']([^"']+)["']/g);
     for (const match of importMatches) {
       const importPath = match[1];
-      // Relative imports should resolve to existing files in our set
-      if (importPath.startsWith("./") || importPath.startsWith("../")) {
-        // Just flag it — we'll fix during review
+      if (!importPath.startsWith("./") && !importPath.startsWith("../")) continue;
+
+      const resolved = path.posix.normalize(path.posix.join(dir, importPath));
+      const candidates = [
+        resolved,
+        `${resolved}.ts`,
+        `${resolved}.tsx`,
+        `${resolved}.js`,
+        `${resolved}.jsx`,
+        `${resolved}.css`,
+        `${resolved}/index.ts`,
+        `${resolved}/index.tsx`,
+        `${resolved}/index.js`,
+      ];
+      if (!candidates.some(c => allPaths.has(c))) {
+        issues.push(`Unresolved relative import "${importPath}"`);
       }
     }
   }
 
-  // Check for malformed JSX/TSX
-  if (/\.(tsx|jsx)$/.test(path)) {
+  if (/\.(tsx|jsx)$/.test(filePath)) {
     const openBraces = (content.match(/{/g) ?? []).length;
     const closeBraces = (content.match(/}/g) ?? []).length;
     if (Math.abs(openBraces - closeBraces) > 5) {
@@ -117,17 +120,13 @@ function validateFile(file: ProjectFile): string[] {
   return issues;
 }
 
-/**
- * Attempt to fix common issues in a file using AI.
- */
 async function attemptFix(
   file: ProjectFile,
   issues: string[],
-  prompt: string,
 ): Promise<ProjectFile | null> {
   if (issues.length === 0) return file;
 
-  const { veniceChat } = await import("./agents/venice.js");
+  const { veniceChat } = await import("./agents/venice");
   const MODEL = "mistral-small-3-2-24b-instruct";
 
   const SYSTEM = `You are a TypeScript/React code fixer. A generated file has issues.
@@ -145,113 +144,96 @@ Output the fixed file:`;
   try {
     const fixed = await veniceChat(SYSTEM, userMsg, MODEL);
     const cleaned = fixed.replace(/^```[a-z]*\n?/gm, "").replace(/^```\n?/gm, "").trim();
-    if (cleaned.length > 50) {
+    if (cleaned.length > 20) {
       return { path: file.path, content: cleaned };
     }
   } catch {
-    // Fix failed — return original
+    // Keep original if fix call fails
   }
   return null;
 }
 
-export async function buildProject(
-  prompt: string,
-  baseOutputDir = "/tmp/guildnet-builds",
-): Promise<BuildResult> {
-  const slug = prompt.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40);
-  const outputDir = join(baseOutputDir, `${slug}-${Date.now()}`);
-  mkdirSync(outputDir, { recursive: true });
+export async function buildProject(prompt: string): Promise<BuildResult> {
+  const logs: string[] = [];
+  const log = (msg: string) => {
+    console.log(`[Builder] ${msg}`);
+    logs.push(msg);
+  };
 
-  const MAX_BUILD_ATTEMPTS = 3;
-  let lastBuildLog = "";
-  let files: ProjectFile[] = [];
-  let plan: BuildPlan | null = null;
+  log("Architecting project structure…");
+  const plan = await runArchitect(prompt);
 
-  for (let attempt = 1; attempt <= MAX_BUILD_ATTEMPTS; attempt++) {
-    console.log(`[Builder] Attempt ${attempt}/${MAX_BUILD_ATTEMPTS}`);
+  // Filter any unsafe paths out of the plan before coding
+  plan.files = plan.files
+    .map(sanitizeProjectPath)
+    .filter((p): p is string => p !== null);
 
-    if (attempt === 1 || !plan) {
-      console.log("[Builder] Architecting...");
-      plan = await runArchitect(prompt);
-    }
+  log(`Coding ${plan.files.length} files…`);
+  let files = await runCoder(prompt, plan);
 
-    console.log("[Builder] Coding...");
-    files = await runCoder(prompt, plan);
+  // Sanitize paths returned by coder
+  files = files
+    .map(f => {
+      const safe = sanitizeProjectPath(f.path);
+      return safe ? { ...f, path: safe } : null;
+    })
+    .filter((f): f is ProjectFile => f !== null);
 
-    console.log("[Builder] Designing + Reviewing in parallel...");
-    const [designed, reviewed] = await Promise.all([
-      runDesigner(prompt, files),
-      runReviewer(prompt, files),
-    ]);
-    const map = new Map(designed.map(f => [f.path, f]));
-    for (const f of reviewed) map.set(f.path, f);
-    files = Array.from(map.values());
+  // Sequential polish: Designer first, then Reviewer (so Reviewer preserves Designer's UI changes)
+  log("Designing UI…");
+  files = await runDesigner(prompt, files);
 
-    // Validate files and attempt fixes
-    console.log("[Builder] Validating files...");
-    let fixCount = 0;
-    for (let i = 0; i < files.length; i++) {
-      const issues = validateFile(files[i]);
-      if (issues.length > 0) {
-        console.warn(`[Builder] ${files[i].path}: ${issues.join(", ")}`);
-        const fixed = await attemptFix(files[i], issues, prompt);
-        if (fixed) {
-          files[i] = fixed;
-          fixCount++;
-        }
-      }
-    }
-    if (fixCount > 0) {
-      console.log(`[Builder] Auto-fixed ${fixCount} files`);
-    }
+  log("Reviewing TypeScript & logic…");
+  files = await runReviewer(prompt, files);
 
-    console.log(`[Builder] Writing ${files.length} files to ${outputDir}`);
-    writeFiles(outputDir, files);
+  // Re-sanitize paths after designer/reviewer
+  files = files
+    .map(f => {
+      const safe = sanitizeProjectPath(f.path);
+      return safe ? { ...f, path: safe } : null;
+    })
+    .filter((f): f is ProjectFile => f !== null);
 
-    console.log("[Builder] Installing dependencies...");
-    const installLog = runCmd(plan.installCmd, outputDir);
+  // Static validation + auto-fix pass
+  log("Validating generated files…");
+  const allPaths = new Set(files.map(f => f.path));
+  let remainingIssues = 0;
+  let fixedCount = 0;
 
-    console.log("[Builder] Building...");
-    const buildLog = runCmd(plan.buildCmd, outputDir);
-    lastBuildLog = installLog + "\n" + buildLog;
-    const buildFailed = /build failed|compilation failed|error TS|error \(E\d{4}\)/i.test(buildLog);
-
-    if (!buildFailed) {
-      console.log(`[Builder] Build succeeded on attempt ${attempt}`);
-      break;
-    }
-
-    console.warn(`[Builder] Build failed on attempt ${attempt}:\n${buildLog.slice(-500)}`);
-
-    if (attempt < MAX_BUILD_ATTEMPTS) {
-      console.log("[Builder] Retrying with error context...");
-      // Pass build errors back to architect for next attempt
-      if (plan) {
-        plan.description += `\n\nPREVIOUS BUILD FAILED WITH:\n${buildLog.slice(-1000)}\n\nFix these errors in the next attempt.`;
+  for (let i = 0; i < files.length; i++) {
+    const issues = validateFile(files[i], allPaths);
+    if (issues.length > 0) {
+      log(`${files[i].path}: ${issues.join("; ")}`);
+      const fixed = await attemptFix(files[i], issues);
+      if (fixed) {
+        files[i] = fixed;
+        fixedCount++;
+        const after = validateFile(files[i], allPaths);
+        remainingIssues += after.length;
+      } else {
+        remainingIssues += issues.length;
       }
     }
   }
 
-  const success = !/build failed|compilation failed|error TS|error \(E\d{4}\)/i.test(lastBuildLog);
+  if (fixedCount > 0) log(`Auto-fixed ${fixedCount} file(s).`);
 
-  let previewUrl: string | undefined;
-  if (success && process.env.NODE_ENV !== "production") {
-    const port = getFreePort();
-    startPreviewServer(outputDir, plan!, port);
-    await new Promise(r => setTimeout(r, 2000));
-    previewUrl = `http://localhost:${port}`;
-    console.log(`[Builder] Live preview: ${previewUrl}`);
-  }
+  const htmlFile = files.find(
+    f =>
+      f.path.endsWith(".html") &&
+      (f.content.includes("<!DOCTYPE") || f.content.includes("<html")),
+  );
 
-  console.log(`[Builder] Done — success=${success}`);
+  const success = files.length > 0 && remainingIssues === 0;
+  log(`Done — ${files.length} files generated (issues remaining: ${remainingIssues}).`);
+
   return {
     prompt,
-    plan: plan!,
+    plan,
     files,
-    outputDir,
-    buildLog: lastBuildLog,
+    html:     htmlFile?.content,
+    buildLog: logs.join("\n"),
     success,
-    previewUrl,
-    attempts: MAX_BUILD_ATTEMPTS,
+    attempts: 1,
   };
 }

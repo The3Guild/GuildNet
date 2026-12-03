@@ -1,17 +1,21 @@
 "use client";
 
 import { useState } from "react";
-import { Wand2, Loader2, CheckCircle, AlertCircle, FileCode, ExternalLink, Monitor } from "lucide-react";
+import { Wand2, Loader2, CheckCircle, AlertCircle, FileCode, Monitor, Copy, Check, Download } from "lucide-react";
 import { BACKEND_URL } from "@/lib/constants";
 
+interface GeneratedFile {
+  path:    string;
+  size:    number;
+  content: string;
+}
+
 interface BuildResult {
-  success: boolean;
-  outputDir: string;
-  previewUrl?: string;
-  plan: { stack: string; description: string; devCmd: string };
-  files: { path: string; size: number }[];
+  success:  boolean;
+  plan:     { stack: string; description: string; devCmd: string };
+  files:    GeneratedFile[];
   buildLog: string;
-  html?: string;
+  html?:    string;
 }
 
 const EXAMPLES = [
@@ -27,21 +31,23 @@ const STAGES = [
   { icon: "🏗️", label: "Architecting" },
   { icon: "💻", label: "Writing files" },
   { icon: "🎨", label: "Designing UI" },
-  { icon: "✅", label: "Reviewing" },
+  { icon: "✅", label: "Reviewing & validating" },
   { icon: "🚀", label: "Finalizing" },
 ];
 
 export default function BuilderPage() {
-  const [prompt,    setPrompt]    = useState("");
-  const [loading,   setLoading]   = useState(false);
-  const [result,    setResult]    = useState<BuildResult | null>(null);
-  const [error,     setError]     = useState("");
-  const [stageIdx,  setStageIdx]  = useState(0);
+  const [prompt,       setPrompt]       = useState("");
+  const [loading,      setLoading]      = useState(false);
+  const [result,       setResult]       = useState<BuildResult | null>(null);
+  const [error,        setError]        = useState("");
+  const [stageIdx,     setStageIdx]     = useState(0);
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [copiedPath,   setCopiedPath]   = useState<string | null>(null);
 
   async function handleBuild() {
     if (!prompt.trim() || loading) return;
 
-    setLoading(true); setResult(null); setError(""); setStageIdx(0);
+    setLoading(true); setResult(null); setError(""); setStageIdx(0); setSelectedPath(null);
     let si = 0;
     const ticker = setInterval(() => { si = Math.min(si + 1, STAGES.length - 1); setStageIdx(si); }, 20_000);
 
@@ -51,25 +57,48 @@ export default function BuilderPage() {
         body: JSON.stringify({ prompt }),
         signal: AbortSignal.timeout(300_000),
       });
-      clearInterval(ticker);
       setStageIdx(STAGES.length - 1);
 
-      if (!res.ok) { const err = await res.json().catch(() => ({ error: res.statusText })); throw new Error(err.error ?? res.statusText); }
-      setResult(await res.json());
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: res.statusText }));
+        throw new Error(err.error ?? res.statusText);
+      }
+      const data: BuildResult = await res.json();
+      setResult(data);
+      if (data.files?.[0]) setSelectedPath(data.files[0].path);
     } catch (e: unknown) {
-      clearInterval(ticker);
       setError(e instanceof Error ? e.message : String(e));
-    } finally { setLoading(false); }
+    } finally {
+      clearInterval(ticker);
+      setLoading(false);
+    }
   }
 
-  const html = result?.html;
-  const isHtmlOutput = html && (html.startsWith("<!DOCTYPE") || html.startsWith("<html"));
+  function downloadProjectBundle() {
+    if (!result) return;
+    const bundle = JSON.stringify({ plan: result.plan, files: result.files }, null, 2);
+    const blob = new Blob([bundle], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "guildnet-project.json";
+    a.click();
+  }
+
+  function copyFileContent(file: GeneratedFile) {
+    navigator.clipboard.writeText(file.content);
+    setCopiedPath(file.path);
+    setTimeout(() => setCopiedPath(null), 1500);
+  }
+
+  const html = result?.html?.trim();
+  const isHtmlOutput = Boolean(html && (html.startsWith("<!DOCTYPE") || html.startsWith("<html")));
+  const activeFile = result?.files.find(f => f.path === selectedPath) ?? result?.files[0] ?? null;
 
   return (
     <div className="space-y-5 max-w-5xl mx-auto w-full">
       <div className="page-header">
         <h1>AI <span className="gradient-text">Builder</span></h1>
-        <p>One sentence → a fully working, interactive website or dApp.</p>
+        <p>One sentence → full project source code and isolated live preview.</p>
       </div>
 
       <div className="glass-card p-4 sm:p-5 space-y-4">
@@ -133,64 +162,80 @@ export default function BuilderPage() {
             <CheckCircle className={`w-4 h-4 flex-shrink-0 ${result.success ? "text-green-400" : "text-amber-400"}`} />
             <div className="flex-1 min-w-0">
               <p className={`font-medium text-sm ${result.success ? "text-green-400" : "text-amber-400"}`}>
-                {result.success ? "Build complete" : "Built with warnings"}
+                {result.success ? "Project generated" : "Generated with validation warnings"}
               </p>
               <p className="text-xs text-slate-500 mt-0.5">{result.plan?.stack} · {result.files.length} files</p>
             </div>
-            {result.previewUrl && (
-              <a href={result.previewUrl} target="_blank" rel="noreferrer"
-                className="btn-primary flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg flex-shrink-0">
-                <ExternalLink className="w-3 h-3" /> Open
-              </a>
-            )}
+            <button onClick={downloadProjectBundle}
+              className="btn-ghost flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg flex-shrink-0">
+              <Download className="w-3 h-3" /> Download Bundle
+            </button>
           </div>
 
-          {isHtmlOutput && (
+          {isHtmlOutput && html && (
             <div className="glass-card overflow-hidden">
               <div className="flex items-center justify-between px-4 py-2.5 border-b border-white/[0.06]">
                 <div className="flex items-center gap-2">
                   <Monitor className="w-3.5 h-3.5 text-cyan-400" />
-                  <span className="text-xs font-medium text-white">Live Preview</span>
+                  <span className="text-xs font-medium text-white">Isolated Live Preview</span>
                 </div>
                 <div className="flex items-center gap-3">
-                  <button onClick={() => { const b = new Blob([html!], {type:"text/html"}); const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = "app.html"; a.click(); }}
-                    className="text-[11px] text-slate-400 hover:text-white">Download</button>
-                  <button onClick={() => { const b = new Blob([html!], {type:"text/html"}); window.open(URL.createObjectURL(b),"_blank"); }}
-                    className="text-[11px] text-cyan-400 hover:underline">Fullscreen</button>
+                  <button onClick={() => { const b = new Blob([html], { type: "text/html" }); const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = "preview.html"; a.click(); }}
+                    className="text-[11px] text-slate-400 hover:text-white">Download HTML</button>
                 </div>
               </div>
               <iframe srcDoc={html} className="w-full border-0 h-[50vh] sm:h-[560px]"
-                sandbox="allow-scripts allow-same-origin allow-forms allow-popups" title="Live App" />
+                sandbox="allow-scripts allow-forms allow-popups" title="Live App" />
             </div>
           )}
 
-          {result.previewUrl && !isHtmlOutput && (
-            <div className="glass-card overflow-hidden">
-              <div className="flex items-center gap-2 px-4 py-2.5 border-b border-white/[0.06]">
-                <Monitor className="w-3.5 h-3.5 text-cyan-400" />
-                <span className="text-xs font-medium text-white">Live Preview</span>
+          {/* Interactive Code Viewer */}
+          {result.files.length > 0 && (
+            <div className="glass-card overflow-hidden grid grid-cols-1 md:grid-cols-4">
+              <div className="border-b md:border-b-0 md:border-r border-white/[0.06] p-2 space-y-1 max-h-72 md:max-h-[460px] overflow-y-auto">
+                <p className="px-2 py-1 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Files ({result.files.length})
+                </p>
+                {result.files.map(f => (
+                  <button
+                    key={f.path}
+                    onClick={() => setSelectedPath(f.path)}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors ${
+                      activeFile?.path === f.path
+                        ? "bg-cyan-500/15 text-cyan-300"
+                        : "text-slate-400 hover:bg-white/[0.04] hover:text-white"
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <FileCode className="w-3 h-3 flex-shrink-0" />
+                      <code className="truncate">{f.path}</code>
+                    </span>
+                    <span className="text-[10px] text-slate-600 flex-shrink-0">{(f.size / 1024).toFixed(1)}kb</span>
+                  </button>
+                ))}
               </div>
-              <iframe src={result.previewUrl} className="w-full border-0 h-[50vh] sm:h-[520px]"
-                title="Live Preview" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" />
+              <div className="md:col-span-3 flex flex-col">
+                {activeFile && (
+                  <>
+                    <div className="flex items-center justify-between px-4 py-2 border-b border-white/[0.06] bg-black/20">
+                      <code className="text-xs text-slate-300 truncate">{activeFile.path}</code>
+                      <button
+                        onClick={() => copyFileContent(activeFile)}
+                        className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-white transition-colors"
+                      >
+                        {copiedPath === activeFile.path
+                          ? <><Check className="w-3 h-3 text-emerald-400" /> Copied</>
+                          : <><Copy className="w-3 h-3" /> Copy</>}
+                      </button>
+                    </div>
+                    <pre className="p-4 text-xs font-mono text-emerald-300/85 bg-black/30 overflow-auto max-h-[420px] whitespace-pre">
+                      {activeFile.content}
+                    </pre>
+                  </>
+                )}
+              </div>
             </div>
           )}
-
-          <details className="glass-card">
-            <summary className="px-4 py-2.5 text-xs font-medium text-slate-400 cursor-pointer hover:text-white select-none">
-              {result.files.length} files generated
-            </summary>
-            <div className="px-4 pb-3 space-y-1 border-t border-white/[0.06] pt-2">
-              {result.files.map(f => (
-                <div key={f.path} className="flex items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <FileCode className="w-3 h-3 text-slate-500 flex-shrink-0" />
-                    <code className="text-slate-300 truncate">{f.path}</code>
-                  </div>
-                  <span className="text-slate-600 flex-shrink-0">{(f.size / 1024).toFixed(1)}kb</span>
-                </div>
-              ))}
-            </div>
-          </details>
         </div>
       )}
 

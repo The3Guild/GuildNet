@@ -1,4 +1,5 @@
 import "dotenv/config";
+import path from "path";
 
 function required(key: string): string {
   const val = process.env[key];
@@ -45,6 +46,11 @@ export const config = {
 
   // ── Task creation ─────────────────────────────────────────────────────────────
   taskBudgetMotes: BigInt(optional("TASK_BUDGET_MOTES", "2500000000")),
+
+  // ── Persistence (SQLite) ─────────────────────────────────────────────────────
+  get dbPath() {
+    return optional("DB_PATH", path.resolve(__dirname, "..", "data", "guildnet.db"));
+  },
 
   // ── Venice AI ────────────────────────────────────────────────────────────────
   get veniceApiKey() { return required("VENICE_API_KEY"); },

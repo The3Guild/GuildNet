@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { cn, shortenAddress } from "../lib/utils";
+import { cn, shortenAddress, formatExplorerAccount } from "../lib/utils";
 
 describe("cn (className utility)", () => {
   it("merges class names", () => {
@@ -23,5 +23,17 @@ describe("shortenAddress", () => {
 
   it("returns short addresses unchanged", () => {
     expect(shortenAddress("abc")).toBe("abc");
+  });
+});
+
+describe("formatExplorerAccount", () => {
+  it("converts 00-prefixed 66-char account hashes to account-hash-<64hex>", () => {
+    const hash = "00" + "a".repeat(64);
+    expect(formatExplorerAccount(hash)).toBe(`account-hash-${"a".repeat(64)}`);
+  });
+
+  it("leaves Casper public keys unchanged", () => {
+    const pubKey = "01" + "b".repeat(64);
+    expect(formatExplorerAccount(pubKey)).toBe(pubKey);
   });
 });

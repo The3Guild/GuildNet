@@ -6,9 +6,15 @@ services:
     buildCommand: npm install --include=dev && npm run build
     startCommand: node dist/server.js
     healthCheckPath: /health
+    disk:
+      name: guildnet-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: NODE_ENV
         value: production
+      - key: DB_PATH
+        value: /var/data/guildnet.db
       - key: ALLOWED_ORIGIN
         value: https://guildnet.vercel.app
       - key: CASPER_NODE_RPC

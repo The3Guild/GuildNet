@@ -151,7 +151,7 @@ export default function DashboardPage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 stagger">
-            {agents.slice(0, 4).map(a => <AgentCard key={a.name + a.price} {...a} />)}
+            {agents.slice(0, 4).map(a => <AgentCard key={a.accountHash || `${a.name}-${a.price}`} {...a} />)}
           </div>
         )}
       </div>

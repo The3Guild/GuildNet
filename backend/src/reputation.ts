@@ -1,62 +1,110 @@
 /**
- * reputation.ts — Trust Ledger
- *
- * All reputation data lives in the local agentStore (mirrors on-chain state).
- * CSPR.cloud events API does not work for Casper 2.0 contracts, so there is
- * no remote discovery. The local store is the source of truth.
- *
- * Reputation is written locally after every on-chain complete_task /
- * flag_agent_failure via recordAgentCompletion() / recordAgentFailure().
+ * reputation.ts — Trust Ledger (SQLite-backed + synced from on-chain CES events)
  */
 
-import { type AgentRecord } from "./agentStore";
+import { getDb } from "./db";
+import { getAgentByHash, type AgentRecord } from "./agentStore";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
 export interface ReputationData {
-  tasksCompleted: number;
-  tasksFailed:    number;
-  score:          number;
-  lastUpdated:    string; // ISO timestamp
+  tasksCompleted:  number;
+  tasksFailed:     number;
+  score:           number;
+  lastUpdated:     string; // ISO timestamp
+  userRating:      number | null;
+  userRatingCount: number;
 }
 
 export interface ReputationEvent {
-  agent:       string;
-  taskId:      string;
-  score:       number;
-  success:     boolean;
-  timestamp:   string;
+  agent:           string;
+  taskId:          string;
+  score:           number;
+  tasksCompleted?: number;
+  tasksFailed?:    number;
+  success:         boolean;
+  deployHash?:     string;
+  timestamp:       string;
 }
 
-// ── Local-store backed reputation query ──────────────────────────────────────
+// ── Queries ──────────────────────────────────────────────────────────────────
 
 /**
- * Get reputation data for an agent from the local agentStore.
- * The local store is kept in sync by recordAgentCompletion() / recordAgentFailure()
- * which are called after every on-chain complete_task / flag_agent_failure.
+ * Get reputation data (including user ratings) for an agent.
  */
 export async function getReputation(
   agentHash: string,
   agentRecord?: AgentRecord | null,
 ): Promise<ReputationData | null> {
-  if (!agentRecord) return null;
+  const rec = agentRecord ?? getAgentByHash(agentHash);
+  if (!rec) return null;
+
   return {
-    tasksCompleted: agentRecord.tasksCompleted,
-    tasksFailed:    agentRecord.tasksFailed,
-    score:          agentRecord.reputationScore,
-    lastUpdated:    agentRecord.lastUpdated ?? new Date(0).toISOString(),
+    tasksCompleted:  rec.tasksCompleted,
+    tasksFailed:     rec.tasksFailed,
+    score:           rec.reputationScore,
+    lastUpdated:     rec.lastUpdated ?? new Date(0).toISOString(),
+    userRating:      rec.userRating ?? null,
+    userRatingCount: rec.userRatingCount ?? 0,
   };
 }
 
 /**
- * Get reputation events for an agent from the local agentStore.
- * Returns a synthetic event summarising the agent's task history.
- * When real on-chain events are available in the future, this can be
- * backed by event indexing.
+ * Get persisted reputation event history for an agent (newest first).
  */
-export async function getReputationEvents(agentHash: string): Promise<ReputationEvent[]> {
-  // Local store doesn't track per-task event history yet.
-  // Return empty until we add event persistence.
-  void agentHash;
-  return [];
+export async function getReputationEvents(
+  agentHash: string,
+  limit = 50,
+): Promise<ReputationEvent[]> {
+  const rows = getDb()
+    .prepare(
+      `SELECT agent_hash, task_id, score, tasks_completed, tasks_failed, success, deploy_hash, timestamp
+       FROM reputation_events
+       WHERE agent_hash = ?
+       ORDER BY id DESC
+       LIMIT ?`,
+    )
+    .all(agentHash, limit) as Array<{
+      agent_hash:      string;
+      task_id:         string;
+      score:           number;
+      tasks_completed: number;
+      tasks_failed:    number;
+      success:         number;
+      deploy_hash:     string | null;
+      timestamp:       string;
+    }>;
+
+  return rows.map(r => ({
+    agent:          r.agent_hash,
+    taskId:         r.task_id,
+    score:          r.score,
+    tasksCompleted: r.tasks_completed,
+    tasksFailed:    r.tasks_failed,
+    success:        r.success === 1,
+    deployHash:     r.deploy_hash ?? undefined,
+    timestamp:      r.timestamp,
+  }));
+}
+
+/**
+ * Record a reputation event decoded from on-chain CES events or local execution.
+ */
+export function recordReputationEvent(ev: ReputationEvent): void {
+  getDb()
+    .prepare(
+      `INSERT INTO reputation_events (
+         agent_hash, task_id, score, tasks_completed, tasks_failed, success, deploy_hash, timestamp
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      ev.agent,
+      ev.taskId,
+      ev.score,
+      ev.tasksCompleted ?? 0,
+      ev.tasksFailed ?? 0,
+      ev.success ? 1 : 0,
+      ev.deployHash ?? null,
+      ev.timestamp,
+    );
 }

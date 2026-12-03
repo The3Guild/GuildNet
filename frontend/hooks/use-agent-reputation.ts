@@ -1,21 +1,24 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { BACKEND_URL } from "@/lib/constants";
 
 export interface ReputationData {
-  tasksCompleted: number;
-  tasksFailed:    number;
-  score:          number;
-  lastUpdated:    number;
+  tasksCompleted:  number;
+  tasksFailed:     number;
+  score:           number;
+  lastUpdated:     string;
+  userRating:      number | null;
+  userRatingCount: number;
 }
 
 export interface ReputationEvent {
-  agent:        string;
-  taskId:       string;
-  success:      boolean;
-  timestamp:    number;
-  deployHash?:  string;
+  agent:       string;
+  taskId:      string;
+  score?:      number;
+  success:     boolean;
+  timestamp:   string;
+  deployHash?: string;
 }
 
 export function useAgentReputation(accountHash: string | undefined) {
@@ -24,11 +27,27 @@ export function useAgentReputation(accountHash: string | undefined) {
   const [loading, setLoading]       = useState(!!accountHash);
   const [error, setError]           = useState<string | null>(null);
 
+  const fetchReputation = useCallback(async () => {
+    if (!accountHash) return;
+    try {
+      const res = await window.fetch(`${BACKEND_URL}/agents/${accountHash}/reputation`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      setReputation(data.reputation ?? null);
+      setEvents(data.events ?? []);
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, [accountHash]);
+
   useEffect(() => {
     if (!accountHash) return;
     let cancelled = false;
 
-    async function fetchReputation() {
+    (async () => {
       try {
         const res = await window.fetch(`${BACKEND_URL}/agents/${accountHash}/reputation`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -41,11 +60,10 @@ export function useAgentReputation(accountHash: string | undefined) {
       } finally {
         if (!cancelled) setLoading(false);
       }
-    }
+    })();
 
-    fetchReputation();
     return () => { cancelled = true; };
   }, [accountHash]);
 
-  return { reputation, events, loading, error };
+  return { reputation, setReputation, events, loading, error, refresh: fetchReputation };
 }
