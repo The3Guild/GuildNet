@@ -20,6 +20,7 @@ interface ResolvedAgent {
 }
 
 interface PrepareResult {
+  sessionId:        string;
   capabilities:     string[];
   resolvedAgents:   ResolvedAgent[];
   totalBudgetMotes: string;
@@ -146,7 +147,6 @@ export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
       }
       const prepare: PrepareResult = await prepRes.json();
       setPrepareData(prepare);
-
       if (!prepare.deployJSON) {
         throw new Error("Backend did not return an unsigned deploy — check server configuration");
       }
@@ -207,6 +207,7 @@ export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
             taskId:       String(taskId),
             description,
             capabilities: activeCaps,
+            sessionId:    prepare.sessionId,
           }),
           signal: AbortSignal.timeout(300_000),
         });

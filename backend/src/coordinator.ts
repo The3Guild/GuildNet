@@ -791,7 +791,62 @@ async function completeTaskOnChain(
   }
 }
 
-// ── Result hash across all non-empty outputs ─────────────────────────────────
+// ── Audit verdict parsing ─────────────────────────────────────────────────────
+
+interface AuditVerdict {
+  verdict:        "PASS" | "FAIL" | "NEEDS_REVISION";
+  findings:       string[];
+  // Optional per-capability verdicts. If absent, the top-level verdict applies
+  // to all hired non-audit agents.
+  agentVerdicts?: Record<string, "PASS" | "FAIL" | "NEEDS_REVISION">;
+}
+
+/**
+ * Parse the audit agent's structured JSON response.
+ * Accepts three shapes to be robust against minor agent formatting variations:
+ *   1. { verdict, findings, agentVerdicts? }                  (canonical)
+ *   2. { verdict, findings: "string" }                        (loose)
+ *   3. Free-text with PASS/FAIL/NEEDS_REVISION anywhere       (fallback)
+ * Returns null only when the audit output is entirely unparseable.
+ */
+function parseAuditVerdict(raw: string): AuditVerdict | null {
+  // Strip markdown fences
+  const cleaned = raw.replace(/^```[a-z]*\n?/gm, "").replace(/^```\n?/gm, "").trim();
+
+  // Attempt JSON parse (may be wrapped in prose — find the first {...})
+  const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const obj = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+      const v = String(obj.verdict ?? "").toUpperCase();
+      if (v === "PASS" || v === "FAIL" || v === "NEEDS_REVISION") {
+        const findings = Array.isArray(obj.findings)
+          ? (obj.findings as string[]).map(String)
+          : typeof obj.findings === "string"
+            ? [obj.findings]
+            : [];
+        const agentVerdicts = obj.agentVerdicts && typeof obj.agentVerdicts === "object"
+          ? (obj.agentVerdicts as Record<string, string>)
+          : undefined;
+        return {
+          verdict: v as AuditVerdict["verdict"],
+          findings,
+          agentVerdicts: agentVerdicts as AuditVerdict["agentVerdicts"],
+        };
+      }
+    } catch { /* fall through */ }
+  }
+
+  // Plain-text fallback: scan for verdict keyword
+  const upper = cleaned.toUpperCase();
+  if (upper.includes("FAIL"))              return { verdict: "FAIL", findings: [cleaned.slice(0, 300)] };
+  if (upper.includes("NEEDS_REVISION"))    return { verdict: "NEEDS_REVISION", findings: [cleaned.slice(0, 300)] };
+  if (upper.includes("PASS"))             return { verdict: "PASS", findings: [] };
+
+  return null;
+}
+
+
 
 export function computeTaskResultHash(result: Pick<TaskResult, "research" | "riskAnalysis" | "coding" | "design" | "audit" | "report" | "customOutputs">): string {
   const payload = JSON.stringify({
@@ -816,6 +871,7 @@ export async function runCoordinator(
   taskDescription: string,
   capabilities: string[] = ["research", "risk", "audit", "report"],
   preCreatedTaskId?: bigint,
+  lockedAgents?: Array<{ capability: string; accountHash: string; endpoint: string; price: string }>,
 ): Promise<TaskResult> {
   const result: TaskResult = {
     taskId:              "",
@@ -861,12 +917,29 @@ export async function runCoordinator(
 
   result.taskId = String(TASK_ID);
 
-  // Discover best agent per capability
+  // Discover best agent per capability — or use the locked set from the
+  // prepare session (which has already been endpoint-probed and budgeted).
   const agentMap: Partial<Record<string, AgentRecord>> = {};
-  await Promise.all(capabilities.map(async cap => {
-    const found = await findAgents(cap);
-    if (found[0]) agentMap[cap] = found[0];
-  }));
+
+  if (lockedAgents && lockedAgents.length > 0) {
+    // Use the locked set directly — no re-discovery, no race condition
+    for (const la of lockedAgents) {
+      const record = getAllAgents().find(a => a.accountHash === la.accountHash);
+      if (record) {
+        agentMap[la.capability] = record;
+      } else {
+        // Agent deregistered between prepare and execute — skip gracefully
+        console.warn(`[Coordinator] Locked agent ${la.accountHash.slice(0, 14)}… for "${la.capability}" no longer in store — skipping`);
+      }
+    }
+    console.log(`[Coordinator] Using ${Object.keys(agentMap).length} locked agent(s) from session`);
+  } else {
+    // No session — discover fresh from the store
+    await Promise.all(capabilities.map(async cap => {
+      const found = await findAgents(cap);
+      if (found[0]) agentMap[cap] = found[0];
+    }));
+  }
 
   const succeededAgents: AgentRecord[] = [];
   const failedHiredAgents: AgentRecord[] = [];
@@ -937,6 +1010,55 @@ export async function runCoordinator(
   if (failedCapabilities.length > 0) {
     result.failedCapabilities = failedCapabilities;
     console.warn(`[Coordinator] ${failedCapabilities.length}/${capabilities.length} capabilities failed: ${failedCapabilities.map(f => f.capability).join(", ")}`);
+  }
+
+  // ── Apply audit verdict to per-agent completion/failure records ───────────
+  // If an audit agent ran and returned a parseable verdict, that verdict gates
+  // which agents receive record_completion vs flag_agent_failure on-chain.
+  if (result.audit) {
+    const verdict = parseAuditVerdict(result.audit);
+    if (verdict) {
+      console.log(`[Coordinator] Audit verdict: ${verdict.verdict} — ${verdict.findings.slice(0, 2).join("; ")}`);
+
+      if (verdict.verdict === "FAIL") {
+        // All non-audit hired agents are marked failed — move succeeded → failed
+        const auditCap = "audit";
+        const toFlag = succeededAgents.filter(a => a.capability !== auditCap);
+        const auditAgent = succeededAgents.find(a => a.capability === auditCap);
+
+        succeededAgents.length = 0;
+        if (auditAgent) succeededAgents.push(auditAgent); // audit agent did its job
+        failedHiredAgents.push(...toFlag);
+
+        result.failedCapabilities = [
+          ...(result.failedCapabilities ?? []),
+          ...toFlag.map(a => ({
+            capability: a.capability,
+            reason:     `audit verdict FAIL: ${verdict.findings[0] ?? "quality below threshold"}`,
+          })),
+        ];
+        console.warn(`[Coordinator] Audit FAIL — flagging ${toFlag.length} agent(s) on-chain`);
+
+      } else if (verdict.agentVerdicts) {
+        // Per-capability verdicts: demote individual failed agents
+        for (const [cap, capVerdict] of Object.entries(verdict.agentVerdicts)) {
+          if (capVerdict === "FAIL") {
+            const idx = succeededAgents.findIndex(a => a.capability === cap);
+            if (idx !== -1) {
+              const [agent] = succeededAgents.splice(idx, 1);
+              failedHiredAgents.push(agent);
+              result.failedCapabilities = [
+                ...(result.failedCapabilities ?? []),
+                { capability: cap, reason: `audit verdict FAIL for ${cap}` },
+              ];
+            }
+          }
+        }
+      }
+      // PASS or NEEDS_REVISION with no per-agent demotions: all succeeded agents keep their completion
+    } else {
+      console.warn("[Coordinator] Audit agent responded but verdict could not be parsed — using A2A success as fallback");
+    }
   }
 
   // Nothing delivered at all — close the task with NO result hash so the

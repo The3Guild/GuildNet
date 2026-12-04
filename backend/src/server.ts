@@ -306,13 +306,40 @@ app.get("/tasks/:taskId", (req: Request, res: Response, next: NextFunction) => {
 
 /**
  * GET /task/prepare?capabilities=research,risk,audit,report&description=...&wallet=01...
- * Builds an unsigned Casper 2.0 TransactionV1 `create_task` with attached CSPR.
+ */
+
+// ── Session store for locked agent sets ──────────────────────────────────────
+// Maps sessionId → { agents, expiresAt }. Entries expire after 10 minutes.
+interface PrepareSession {
+  agents:    Array<{ capability: string; accountHash: string; endpoint: string; price: string }>;
+  expiresAt: number;
+}
+const prepareSessions = new Map<string, PrepareSession>();
+
+function cleanExpiredSessions(): void {
+  const now = Date.now();
+  for (const [id, s] of prepareSessions) {
+    if (s.expiresAt < now) prepareSessions.delete(id);
+  }
+}
+
+/**
+ * GET /task/prepare
+ *
+ * 1. Resolves top-reputation agent per capability from the registry.
+ * 2. Filters to only capabilities that have an active registered agent.
+ * 3. Probes each agent's endpoint (HEAD or POST ping) to confirm reachability.
+ * 4. Stores the resolved+probed set in a 10-minute session and returns a
+ *    sessionId that POST /task/execute uses to hire exactly these agents.
+ * 5. Builds and returns an unsigned create_task TransactionV1 for CSPR.click.
  */
 app.get("/task/prepare", limiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const capsParam = (req.query.capabilities as string | undefined) ?? "research,risk,audit,report";
-    const description = (req.query.description as string | undefined) ?? "";
-    const wallet = (req.query.wallet as string | undefined) ?? "";
+    cleanExpiredSessions();
+
+    const capsParam   = (req.query.capabilities as string | undefined) ?? "research,risk,audit,report";
+    const description = (req.query.description  as string | undefined) ?? "";
+    const wallet      = (req.query.wallet        as string | undefined) ?? "";
     const capabilities = capsParam.split(",").map(c => c.trim()).filter(Boolean);
 
     if (capabilities.length === 0) {
@@ -320,7 +347,8 @@ app.get("/task/prepare", limiter, async (req: Request, res: Response, next: Next
       return;
     }
 
-    const resolvedAgents: Array<{
+    // ── Resolve agents ────────────────────────────────────────────────────────
+    const candidateAgents: Array<{
       capability:  string;
       accountHash: string;
       endpoint:    string;
@@ -330,7 +358,7 @@ app.get("/task/prepare", limiter, async (req: Request, res: Response, next: Next
     for (const cap of capabilities) {
       const found = getAgentsByCapability(cap);
       if (found[0]) {
-        resolvedAgents.push({
+        candidateAgents.push({
           capability:  cap,
           accountHash: found[0].accountHash,
           endpoint:    found[0].endpoint,
@@ -339,28 +367,65 @@ app.get("/task/prepare", limiter, async (req: Request, res: Response, next: Next
       }
     }
 
+    // ── Probe agent endpoints (parallel, 8s timeout each) ────────────────────
+    const { assertSafeExternalUrl } = await import("./security");
+    const probeResults = await Promise.all(
+      candidateAgents.map(async a => {
+        try {
+          await assertSafeExternalUrl(a.endpoint);
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 8_000);
+          try {
+            const r = await fetch(a.endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ taskId: "0", capability: "ping", description: "GuildNet probe", context: "" }),
+              signal: ctrl.signal,
+            });
+            clearTimeout(t);
+            // Any HTTP response (even 404/500) means the endpoint is reachable
+            return { agent: a, reachable: true, status: r.status };
+          } catch {
+            clearTimeout(t);
+            return { agent: a, reachable: false, status: 0 };
+          }
+        } catch {
+          return { agent: a, reachable: false, status: 0 };
+        }
+      }),
+    );
+
+    const resolvedAgents = probeResults
+      .filter(p => p.reachable)
+      .map(p => p.agent);
+
+    const unreachableAgents = probeResults
+      .filter(p => !p.reachable)
+      .map(p => ({ capability: p.agent.capability, reason: "endpoint unreachable at prepare time" }));
+
     const totalBudgetMotes = resolvedAgents.reduce(
       (acc, a) => acc + BigInt(a.price),
       0n,
     );
 
+    // ── Create session ────────────────────────────────────────────────────────
+    const sessionId = crypto.randomUUID();
+    prepareSessions.set(sessionId, {
+      agents:    resolvedAgents,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+
+    // ── Build unsigned deploy ─────────────────────────────────────────────────
     let deployJSON: object | undefined;
     if (wallet.trim()) {
       const taskCoordinatorHash = safeConfigRead(() => config.contracts.taskCoordinator);
       if (!taskCoordinatorHash) {
-        res.status(503).json({
-          error: "Backend not configured: TASK_COORDINATOR_HASH environment variable is missing.",
-        });
+        res.status(503).json({ error: "Backend not configured: TASK_COORDINATOR_HASH missing." });
         return;
       }
-
-      // Use TransactionV1 (legacy=false) so VmCasperV2 transferred_value is attached
       deployJSON = await buildDeployJSON(
         "create_task",
-        {
-          description:             description || "GuildNet task",
-          delegate_to_coordinator: true,
-        },
+        { description: description || "GuildNet task", delegate_to_coordinator: true },
         taskCoordinatorHash,
         wallet,
         undefined,
@@ -370,16 +435,22 @@ app.get("/task/prepare", limiter, async (req: Request, res: Response, next: Next
     }
 
     res.json({
+      sessionId,
       capabilities,
       resolvedAgents,
-      totalBudgetMotes: String(totalBudgetMotes),
-      totalBudgetCspr:  (Number(totalBudgetMotes) / 1e9).toFixed(4),
-      agentsFound:      resolvedAgents.length,
-      agentsMissing:    capabilities.filter(c => !resolvedAgents.find(a => a.capability === c)),
+      unreachableAgents,
+      totalBudgetMotes:  String(totalBudgetMotes),
+      totalBudgetCspr:   (Number(totalBudgetMotes) / 1e9).toFixed(4),
+      agentsFound:       resolvedAgents.length,
+      agentsMissing:     [
+        ...capabilities.filter(c => !candidateAgents.find(a => a.capability === c)),
+        ...unreachableAgents.map(u => u.capability),
+      ],
       deployJSON,
     });
   } catch (err) { next(err); }
 });
+
 
 /**
  * POST /task/submit
@@ -432,28 +503,41 @@ app.post("/task/submit", limiter, async (req: Request, res: Response, next: Next
 
 app.post("/task/execute", limiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { taskId, description, capabilities } = req.body as {
+    const { taskId, description, capabilities, sessionId } = req.body as {
       taskId:        string;
       description:   string;
       capabilities?: string[];
+      sessionId?:    string;
     };
 
     if (!taskId?.trim()) {
-      res.status(400).json({ error: "taskId is required" });
-      return;
+      res.status(400).json({ error: "taskId is required" }); return;
     }
     if (!description?.trim()) {
-      res.status(400).json({ error: "description is required" });
-      return;
+      res.status(400).json({ error: "description is required" }); return;
     }
 
     const parsedTaskId = parsePositiveBigInt(taskId);
     if (parsedTaskId === null) {
-      res.status(400).json({ error: `taskId must be a non-negative integer, got "${taskId}"` });
-      return;
+      res.status(400).json({ error: `taskId must be a non-negative integer, got "${taskId}"` }); return;
     }
 
-    const result = await runCoordinator(description, capabilities, parsedTaskId);
+    // Resolve the locked agent set from the prepare session (if provided).
+    // This ensures the agents hired are exactly the ones whose endpoints were
+    // probed and budgeted at prepare time — no race condition.
+    let lockedAgents: PrepareSession["agents"] | undefined;
+    if (sessionId) {
+      cleanExpiredSessions();
+      const session = prepareSessions.get(sessionId);
+      if (!session) {
+        res.status(410).json({ error: "Session expired or not found — call GET /task/prepare again to get a fresh session" });
+        return;
+      }
+      lockedAgents = session.agents;
+      prepareSessions.delete(sessionId); // consume — single-use
+    }
+
+    const result = await runCoordinator(description, capabilities, parsedTaskId, lockedAgents);
     if (result.design) saveDesignPreview(result.taskId, result.design);
 
     res.json(result);
@@ -735,12 +819,15 @@ app.post("/suggest-agents", limiter, async (req: Request, res: Response, next: N
     const { description = "" } = req.body as { description: string };
     const d = description.toLowerCase();
 
-    let registeredCaps: string[] = [];
-    try {
-      const agents = getAllAgents();
-      registeredCaps = [...new Set(agents.map(a => a.capability).filter(Boolean))];
-    } catch {
-      registeredCaps = ["research", "risk", "coding", "design", "audit", "report"];
+    // Only capabilities that have at least one active registered agent.
+    // If the store is empty, return an empty list rather than fabricating
+    // capabilities that cannot be served.
+    const agents = getAllAgents();
+    const registeredCaps = [...new Set(agents.map(a => a.capability).filter(Boolean))];
+
+    if (registeredCaps.length === 0) {
+      res.json({ capabilities: [], message: "No agents are registered. Register at least one agent first." });
+      return;
     }
 
     const hasCoding = /\b(build|code|implement|write|create|develop|program|script|solidity|smart contract|dapp|app|cli|api|backend|frontend|website|web app|react|next|vue|angular|node|express)\b/.test(d);
@@ -754,6 +841,7 @@ app.post("/suggest-agents", limiter, async (req: Request, res: Response, next: N
     else if (hasDesign) base = ["design", "report"];
     else                base = ["research", "risk", "audit", "report"];
 
+    // Add custom registered capabilities that match task keywords
     const customCaps = registeredCaps.filter(
       cap =>
         !base.includes(cap) &&
@@ -765,10 +853,12 @@ app.post("/suggest-agents", limiter, async (req: Request, res: Response, next: N
       ? [...base.slice(0, reportIdx), ...customCaps, ...base.slice(reportIdx)]
       : [...base, ...customCaps];
 
-    const filtered = capabilities.filter(c => registeredCaps.includes(c));
-    if (!filtered.includes("report") && registeredCaps.includes("report")) filtered.push("report");
+    // Filter to only capabilities with a live registered agent — strictly.
+    // Never return a capability the system cannot serve.
+    const serveable = capabilities.filter(c => registeredCaps.includes(c));
+    if (!serveable.includes("report") && registeredCaps.includes("report")) serveable.push("report");
 
-    res.json({ capabilities: filtered.length > 0 ? filtered : base });
+    res.json({ capabilities: serveable });
   } catch (err) { next(err); }
 });
 
