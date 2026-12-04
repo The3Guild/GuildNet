@@ -458,6 +458,25 @@ export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
             )}
           </div>
 
+          {/* Failed capabilities — shown when agents were unavailable */}
+          {result.failedCapabilities && result.failedCapabilities.length > 0 && (
+            <div className="p-3 bg-amber-500/[0.06] border border-amber-500/20 rounded-xl space-y-1.5">
+              <p className="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5" />
+                {result.failedCapabilities.length} capabilit{result.failedCapabilities.length > 1 ? "ies" : "y"} unavailable
+              </p>
+              {result.failedCapabilities.map(f => (
+                <div key={f.capability} className="flex items-start gap-2 text-xs">
+                  <span className="text-amber-400/70 capitalize font-medium flex-shrink-0">{f.capability}</span>
+                  <span className="text-slate-500">{f.reason}</span>
+                </div>
+              ))}
+              <p className="text-[11px] text-slate-600 mt-1">
+                Register agents for these capabilities at <a href="/register" className="text-cyan-400 hover:underline">/register</a>
+              </p>
+            </div>
+          )}
+
           {(["research","riskAnalysis","coding","design","audit","report"] as const).map(key => {
             const val = enhanced[key] ?? result[key];
             if (!val) return null;

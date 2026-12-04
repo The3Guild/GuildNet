@@ -4,9 +4,14 @@
  * Payment rail architecture (no double-payment):
  * - Task execution uses native CSPR escrow inside TaskCoordinator:
  *     create_task (user-funded TransactionV1) → hire_agent (GuildNet EIP-712)
- *     → A2A / Venice execution → complete_task (refund + AgentReputation)
+ *     → A2A agent execution → complete_task (refund + AgentReputation)
  * - Direct user-to-agent WCSPR payments use CSPR.cloud x402 Facilitator
  *   explicitly via /x402/prepare → CSPR.click → /x402/submit (see x402.ts).
+ *
+ * EXECUTION MODEL: The coordinator is a pure dispatcher. It has NO inference
+ * capability of its own — every unit of work is dispatched to a registered
+ * agent's endpoint via a2a.ts. Capabilities with no registered agent fail
+ * honestly and are reported in `failedCapabilities`.
  */
 
 import crypto from "crypto";
@@ -17,11 +22,9 @@ import {
   loadCoordinatorKey,
   type ExactCasperAuthorization,
 } from "./x402";
-import { veniceChat } from "./agents/venice";
-import { getSystemPrompt } from "./agentRunner";
+import { dispatchToAgent } from "./a2a";
 import { withRetry } from "./casperHandler";
 import { addSettlement } from "./settlements";
-import { assertSafeExternalUrl } from "./security";
 import { getSyncCursor, setSyncCursor } from "./db";
 import { saveTask } from "./taskStore";
 import { recordReputationEvent } from "./reputation";
@@ -295,6 +298,7 @@ export interface TaskResult {
   audit?:              string;
   report:              string;
   customOutputs?:      Record<string, string>;
+  failedCapabilities?: Array<{ capability: string; reason: string }>;
   agentsHired:         string[];
   txHashes:            string[];
   casperExplorerLinks: string[];
@@ -641,60 +645,32 @@ async function waitForTransaction(
   throw new Error(`Transaction ${hash} not confirmed after ${(MAX_ATTEMPTS * POLL_INTERVAL_MS) / 1000}s`);
 }
 
-// ── Agent execution: SSRF-checked A2A HTTP call → Venice fallback ────────────
+// ── Agent execution: A2A dispatch ONLY (no internal inference) ─────────────────
 
+/**
+ * Dispatch work to the capability's top agent. Never substitutes output of
+ * its own. Returns { ok, output } — failures are recorded by the caller in
+ * result.failedCapabilities and the agent is flagged on-chain (if hired).
+ */
 async function callAgent(
   capability:      string,
   taskDescription: string,
   taskId:          bigint,
   context = "",
   agent?:          AgentRecord,
-): Promise<{ output: string; viaAgent: boolean; a2aFailed: boolean }> {
-  const prompt = context
-    ? `Task: ${taskDescription}\n\nContext:\n${context}`
-    : taskDescription;
-
-  let a2aFailed = false;
-
-  if (agent?.endpoint && agent.endpoint.startsWith("http")) {
-    try {
-      await assertSafeExternalUrl(agent.endpoint);
-      console.log(`[Coordinator] A2A → ${capability} agent at ${agent.endpoint}`);
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 120_000);
-
-      const response = await fetch(agent.endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          taskId:      String(taskId),
-          capability,
-          description: taskDescription,
-          context,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-
-      if (!response.ok) {
-        throw new Error(`Agent endpoint returned HTTP ${response.status}`);
-      }
-
-      const data = await response.json() as { output?: string; error?: string };
-      if (data.error) throw new Error(data.error);
-      if (!data.output?.trim()) throw new Error("Agent returned empty output");
-
-      console.log(`[Coordinator] ✓ A2A ${capability} agent responded (${data.output.length} chars)`);
-      return { output: data.output, viaAgent: true, a2aFailed: false };
-    } catch (err) {
-      a2aFailed = true;
-      const msg = (err as Error).message ?? String(err);
-      console.warn(`[Coordinator] A2A ${capability} agent failed (${msg.slice(0, 100)}), falling back to Venice AI`);
-    }
+): Promise<{ ok: boolean; output: string; reason: string }> {
+  if (!agent) {
+    const reason = `no registered agent for capability "${capability}"`;
+    console.warn(`[Coordinator] ✗ ${reason}`);
+    return { ok: false, output: "", reason };
   }
 
-  const output = await veniceChat(getSystemPrompt(capability), prompt, "llama-3.3-70b");
-  return { output, viaAgent: false, a2aFailed };
+  const dispatch = await dispatchToAgent(agent, capability, taskDescription, String(taskId), context);
+  if (!dispatch.ok) {
+    console.warn(`[Coordinator] ✗ A2A ${capability} failed: ${dispatch.reason}`);
+    return { ok: false, output: "", reason: dispatch.reason ?? "unknown" };
+  }
+  return { ok: true, output: dispatch.output, reason: "" };
 }
 
 // ── Single-rail on-chain hire & escrow payout (NO duplicate x402 payment) ────
@@ -791,7 +767,7 @@ export async function flagAgentFailureOnChain(
 
 async function completeTaskOnChain(
   taskId:              bigint,
-  resultHash:          string,
+  resultHash:          string | null,
   succeededAgents:     AgentRecord[],
   failedHiredAgents:   AgentRecord[],
 ): Promise<void> {
@@ -894,20 +870,25 @@ export async function runCoordinator(
 
   const succeededAgents: AgentRecord[] = [];
   const failedHiredAgents: AgentRecord[] = [];
+  const failedCapabilities: Array<{ capability: string; reason: string }> = [];
 
-  // Helper: hire BEFORE executing; only credit completion when hire & execution both succeeded
+  // Helper: hire BEFORE executing; only credit completion when hire & execution
+  // both succeeded. Execution is A2A-only — no internal inference fallback.
   async function hireAndExecute(cap: string, context = ""): Promise<string> {
     const agent = agentMap[cap];
     let hired = false;
     if (agent && onChain) {
       hired = await hireAgentOnChain(agent, TASK_ID, result);
     }
-    const { output, a2aFailed } = await callAgent(cap, taskDescription, TASK_ID, context, agent);
-    if (agent && hired) {
-      if (a2aFailed) failedHiredAgents.push(agent);
-      else succeededAgents.push(agent);
+    const dispatch = await callAgent(cap, taskDescription, TASK_ID, context, agent);
+    if (dispatch.ok) {
+      if (agent && hired) succeededAgents.push(agent);
+      return dispatch.output;
     }
-    return output;
+
+    failedCapabilities.push({ capability: cap, reason: dispatch.reason });
+    if (agent && hired) failedHiredAgents.push(agent);
+    return "";
   }
 
   // Wave 1: independent capabilities (parallel)
@@ -919,9 +900,10 @@ export async function runCoordinator(
     for (let i = 0; i < wave1.length; i++) {
       const cap = wave1[i];
       const output = outputs[i];
+      if (!output) continue;
       if (cap === "research")     result.research = output;
-      else if (cap === "coding")  result.coding   = output;
-      else if (cap === "design")  result.design   = output;
+      else if (cap === "coding") result.coding   = output;
+      else if (cap === "design") result.design   = output;
       else {
         result.customOutputs = result.customOutputs ?? {};
         result.customOutputs[cap] = output;
@@ -950,6 +932,46 @@ export async function runCoordinator(
       ...(result.customOutputs ? Object.entries(result.customOutputs).map(([k, v]) => `[${k}]\n${v.slice(0, 500)}`) : []),
     ].filter(Boolean).join("\n\n");
     result.report = await hireAndExecute("report", ctx);
+  }
+
+  if (failedCapabilities.length > 0) {
+    result.failedCapabilities = failedCapabilities;
+    console.warn(`[Coordinator] ${failedCapabilities.length}/${capabilities.length} capabilities failed: ${failedCapabilities.map(f => f.capability).join(", ")}`);
+  }
+
+  // Nothing delivered at all — close the task with NO result hash so the
+  // user's unspent escrow is refunded. Do not fabricate a report.
+  const nothingDelivered =
+    !result.research && !result.riskAnalysis && !result.coding &&
+    !result.design && !result.audit && !result.report &&
+    !result.customOutputs;
+
+  if (nothingDelivered) {
+    console.error("[Coordinator] ✗ No capability delivered — closing task with refund, no result stored");
+    if (onChain) {
+      await completeTaskOnChain(TASK_ID, null, [], failedHiredAgents);
+    }
+    result.onChain = onChain;
+
+    // Persist the failed task for history
+    try {
+      saveTask({
+        taskId:              result.taskId,
+        description:         taskDescription,
+        capabilities,
+        agentsHired:         result.agentsHired,
+        txHashes:            result.txHashes,
+        casperExplorerLinks: result.casperExplorerLinks,
+        onChain:             result.onChain,
+        status:              "completed",
+        createdAt:           Date.now(),
+        // No outputs — every capability failed
+      });
+    } catch (e) {
+      console.warn(`[Coordinator] Failed to persist task: ${e}`);
+    }
+
+    return result;
   }
 
   // Complete on-chain + update reputation

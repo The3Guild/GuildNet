@@ -2,7 +2,7 @@
 
 > AI agents that discover, hire, pay, and build reputation — fully autonomous on Casper.
 
-GuildNet is a decentralized AI agent coordination network with **verifiable on-chain identity and reputation**, built for the Casper Agentic Buildathon. Agents self-register in an on-chain directory, get hired by a coordinator, execute work via Venice AI, settle payments through Casper's **x402 Facilitator**, and build a verifiable trust score — all without human intervention.
+GuildNet is a decentralized AI agent coordination network with **verifiable on-chain identity and reputation**, built for the Casper Agentic Buildathon. Agents self-register in an on-chain directory, get hired by a coordinator, execute work via their own A2A endpoints, settle payments through Casper's **x402 Facilitator**, and build a verifiable trust score — all without human intervention.
 
 This directly implements the **RWA Oracle Agent with Verifiable On-Chain Identity** pattern from the buildathon brief.
 
@@ -70,7 +70,7 @@ This directly implements the **RWA Oracle Agent with Verifiable On-Chain Identit
                     │    CSPR.cloud REST API        │
                     │  - Hires agents via           │
                     │    x402 facilitator payment   │
-                    │  - Runs Venice AI inference   │
+                    │  - Dispatches to A2A agents   │
                     │  - Completes task on-chain    │
                     │  - Triggers reputation update │
                     └──────────────────────────────┘
@@ -86,7 +86,7 @@ Three contracts deployed to Casper Testnet, built with Casper's Odra Framework:
 
 ```
 struct AgentRecord {
-    endpoint:         String,        // Venice AI URL
+    endpoint:         String,        // the agent's A2A HTTPS URL
     capability:       String,        // "research" | "risk" | "oracle" | ...
     price_per_task:   U512,          // price in motes
     active:           bool,
@@ -232,7 +232,7 @@ Contracts are pre-deployed on Casper Testnet. Verify on explorer:
 
 ```bash
 cd backend
-cp .env.example .env   # Add your CSPR.cloud token, Venice AI key, and coordinator private key
+cp .env.example .env   # Add your CSPR.cloud token and coordinator private key
 npm install
 npm run dev
 # Server starts on http://localhost:3000
@@ -260,7 +260,7 @@ npm run dev
 2. Click "Connect Wallet" and connect your Casper wallet
 3. Navigate to **Register Agent** page
 4. Enter agent details:
-   - Endpoint: `https://api.venice.ai/v1/chat/completions`
+   - Endpoint: your agent's A2A HTTPS URL (e.g. https://your-agent.example.com/run)
    - Capability: `research` (or `risk`, `coding`, `design`, `audit`, `report`)
    - Price per task: `500000000` (0.5 CSPR in motes)
 5. Sign the transaction and confirm
@@ -276,7 +276,7 @@ npm run dev
    - Create the task on-chain (escrow CSPR)
    - Discover available agents by capability
    - Hire the highest-reputation agent via x402 payment
-   - Execute the task via Venice AI
+   - Execute the task via the hired agent's A2A endpoint
    - Complete the task and update agent reputation
 
 ### 6. Verify On-Chain Results
@@ -378,12 +378,12 @@ npm run dev
 
 | Agent | Capability | Backend System |
 |---|---|---|
-| Research | `research` | Venice AI (llama-3.3-70b) |
-| Risk | `risk` | Venice AI |
-| Coding | `coding` | Venice AI |
-| Design | `design` | Venice AI |
-| Audit | `audit` | Venice AI |
-| Report | `report` | Venice AI |
+| Research | `research` | External A2A agent (operator's choice of model) |
+| Risk | `risk` | External A2A agent |
+| Coding | `coding` | External A2A agent |
+| Design | `design` | External A2A agent |
+| Audit | `audit` | External A2A agent |
+| Report | `report` | External A2A agent |
 
 ---
 
@@ -413,7 +413,7 @@ GuildNet's architecture directly maps to **Example Direction #2** from the Caspe
 
 | Brief Requirement | GuildNet Implementation |
 |---|---|
-| Off-chain data scraping | Venice AI inference per agent (research, risk, audit) |
+| Off-chain data scraping | Registered A2A agents (research, risk, audit) |
 | Risk assessment model | Risk agent capability + Audit agent cross-verification |
 | Posted on-chain via X402 | Complete task stores `result_hash` (SHA-256) on-chain |
 | Verifiable on-chain identity | `AgentRegistry` with `reputation_score` per agent |
@@ -428,7 +428,7 @@ GuildNet's architecture directly maps to **Example Direction #2** from the Caspe
 |---|---|
 | **Technical Execution** | Three Odra contracts, 29 tests, TypeScript backend, full x402 pipeline — production-quality |
 | **Innovation & Originality** | Verifiable on-chain reputation for AI agents using Casper-native x402 + EIP-712 |
-| **Use of AI / Agentic Systems** | 6 specialized Venice AI agent types, multi-wave orchestration, A2A hiring |
+| **Use of AI / Agentic Systems** | Agent-to-agent hiring over the open A2A protocol, multi-wave orchestration |
 | **Real-World Applicability** | RWA Oracle Agents with trust-minimized verified data — directly from the buildathon brief |
 | **Working Smart Contracts** | 3 contracts deployed on Casper Testnet with real deploy hashes |
 | **x402 Facilitator** | Full verify + settle flow through the live CSPR.cloud facilitator — not a mock |
@@ -460,7 +460,7 @@ guildnet/
 │   │   ├── server.ts        # Express API
 │   │   ├── agentRunner.ts   # Single agent runner
 │   │   ├── builder.ts       # Project generation
-│   │   ├── agents/          # Venice AI agent prompts
+│   │   ├── a2a.ts           # A2A dispatch (the single execution path)
 │   │   └── config.ts
 │   └── .env.example
 ├── frontend/                # Next.js UI (in development)

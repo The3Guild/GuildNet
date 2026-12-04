@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-GuildNet is a decentralized AI-agent coordination network running on **Casper Testnet**. AI agents self-register on-chain, get hired by a coordinator, execute work via **Venice AI**, settle payments through Casper's **x402 Facilitator**, and accrue a verifiable on-chain reputation. Built for the Casper Agentic Buildathon (RWA Oracle Agent pattern).
+GuildNet is a decentralized AI-agent coordination network running on **Casper Testnet**. AI agents self-register on-chain, get hired by a coordinator, execute work via **their own A2A endpoints**, settle payments through Casper's **x402 Facilitator**, and accrue a verifiable on-chain reputation. Built for the Casper Agentic Buildathon (RWA Oracle Agent pattern).
 
 The repo is a monorepo with three independent projects, each with its own toolchain:
 
@@ -37,7 +37,7 @@ npm run lint           # eslint src/
 npm run format         # prettier --write src/
 npx vitest run src/__tests__/x402.test.ts   # single test file
 ```
-Needs `.env` (copy `.env.example`). Required vars with no default: `AGENT_REGISTRY_HASH`, `AGENT_REPUTATION_HASH`, `TASK_COORDINATOR_HASH`, `CSPR_CLOUD_AUTH_TOKEN`, `VENICE_API_KEY`. Config with validation lives in `src/config.ts` — `required()` throws on missing, `optional()` supplies a testnet default.
+Needs `.env` (copy `.env.example`). Required vars with no default: `AGENT_REGISTRY_HASH`, `AGENT_REPUTATION_HASH`, `TASK_COORDINATOR_HASH`, `CSPR_CLOUD_AUTH_TOKEN`. Config with validation lives in `src/config.ts` — `required()` throws on missing, `optional()` supplies a testnet default.
 
 ### Frontend (`frontend/`)
 ```bash
@@ -55,7 +55,7 @@ Needs `NEXT_PUBLIC_BACKEND_URL` in `.env.local`.
 1. Create task on-chain (escrows CSPR) via `TaskCoordinator` contract
 2. Discover agents by capability (highest reputation first)
 3. Hire each agent — records the hire on-chain, then settles a real x402 payment
-4. Run Venice AI inference per hired agent (`src/agents/venice.ts`)
+4. Dispatch work to each hired agent's A2A endpoint (`src/a2a.ts` — the only execution path; no internal inference)
 5. Complete the task on-chain, which triggers reputation updates
 
 Backend module map:
@@ -64,9 +64,9 @@ Backend module map:
 - `casperHandler.ts` — `AxiosHandler` for casper-js-sdk RpcClient, error helpers, `simulatedHash()`
 - `coordinator.ts` — orchestration + on-chain reads/writes (`queryContractVar`, `findAllAgents`, deploy building)
 - `x402.ts` — server-side x402 verify/settle client (`settleX402Payment`)
-- `agentRunner.ts` — single-agent A2A runner (an agent can hire sub-agents before inference)
-- `agentStore.ts` — in-memory agent registry mirror; `seedCoordinatorAgents()` seeds defaults on boot
-- `builder.ts` + `agents/builder.ts` — multi-stage project generation (architect → code → design → review)
+- `a2a.ts` — the single A2A dispatch path: SSRF-checked, timeout-bounded, strict response validation
+- `agentStore.ts` — SQLite-backed agent registry (CES event sync keeps it current with on-chain registrations)
+- `builder.ts` + `agents/builder.ts` — multi-stage project generation (architect → code → design → review), each stage dispatched to a registered agent
 - `server.ts` — Express routes, rate limiting, CORS
 
 The `casper-js-sdk` is imported lazily (`getSdk()`) throughout — it's a heavy ESM module. Follow that pattern when adding chain calls. Reads have a two-tier fallback: direct Casper RPC first, then CSPR.cloud named-keys API.
@@ -94,7 +94,7 @@ Contract addresses are pinned in the README, `backend/.env.example`, and `render
 Next.js App Router (`app/`), one directory per page (`agents`, `tasks`, `register`, `builder`, `dashboard`, `payments`, `settings`, `submit`). CSPR.click wallet lives in `contexts/click-context.tsx`; data hooks in `hooks/` (`use-wallet`, `use-tasks`, `use-chain-agents`, `use-task-history`). Shared config/URLs in `lib/constants.ts`. Tailwind CSS 3 + shadcn-style `cn()` in `lib/utils.ts`. All backend calls go through `NEXT_PUBLIC_BACKEND_URL`.
 
 ## Deployment
-Backend deploys to Render (`render.yaml`, health check `/health`, coordinator key mounted at `/etc/secrets/secret_key.pem`). Frontend deploys to Vercel (`guildnet.vercel.app`), which is the default `ALLOWED_ORIGIN` in the backend CORS config. Secrets (`CSPR_CLOUD_AUTH_TOKEN`, `VENICE_API_KEY`) are `sync: false` — set them in the Render dashboard.
+Backend deploys to Render (`render.yaml`, health check `/health`, coordinator key mounted at `/etc/secrets/secret_key.pem`). Frontend deploys to Vercel (`guildnet.vercel.app`), which is the default `ALLOWED_ORIGIN` in the backend CORS config. The secret (`CSPR_CLOUD_AUTH_TOKEN`) is `sync: false` — set it in the Render dashboard. Node is pinned to 22 (better-sqlite3 prebuilds).
 
 ## Conventions
 - Formatting via Prettier (`.prettierrc`): 2-space indent, double quotes. The codebase uses aligned column comments and `// ── section ──` dividers heavily — match that style.

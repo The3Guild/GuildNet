@@ -52,9 +52,6 @@ export const config = {
     return optional("DB_PATH", path.resolve(__dirname, "..", "data", "guildnet.db"));
   },
 
-  // ── Venice AI ────────────────────────────────────────────────────────────────
-  get veniceApiKey() { return required("VENICE_API_KEY"); },
-  veniceBaseUrl: optional("VENICE_BASE_URL", "https://api.venice.ai/api/v1"),
 
   // ── Server ───────────────────────────────────────────────────────────────────
   port: Number(optional("PORT", "3000")),

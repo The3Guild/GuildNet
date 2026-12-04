@@ -1,6 +1,21 @@
-import { veniceChat } from "./venice";
+/**
+ * agents/builder.ts — Multi-stage project builder (agent-dispatch edition)
+ *
+ * Each build stage dispatches to a registered agent via the A2A contract.
+ * The coordinator injects a `dispatch` function so this module has no
+ * inference capability of its own.
+ *
+ * Stage → Capability mapping:
+ *   Architect → "report"   (structured planning output)
+ *   Coder     → "coding"
+ *   Designer  → "design"
+ *   Reviewer  → "audit"
+ */
+
+import type { AgentDispatcher } from "../a2a";
 
 export interface ProjectFile { path: string; content: string; }
+
 export interface BuildPlan {
   stack:       string;
   framework:   string;
@@ -11,7 +26,7 @@ export interface BuildPlan {
   description: string;
 }
 
-const MODEL = "mistral-small-3-2-24b-instruct";
+// ── JSON helpers ───────────────────────────────────────────────────────────────
 
 function parseJSON<T>(raw: string): T {
   const cleaned = raw.replace(/^```[a-z]*\n?/gm, "").replace(/^```\n?/gm, "").trim();
@@ -24,8 +39,12 @@ function parseJSON<T>(raw: string): T {
 }
 
 // ── Architect ─────────────────────────────────────────────────────────────────
-export async function runArchitect(prompt: string): Promise<BuildPlan> {
-  const SYSTEM = `You are a senior software architect. Output ONLY a JSON object — no explanation, no markdown.
+
+export async function runArchitect(
+  prompt:   string,
+  dispatch: AgentDispatcher,
+): Promise<BuildPlan> {
+  const description = `You are a senior software architect. Given the following product description, output ONLY a JSON object — no explanation, no markdown, no fences.
 
 Format:
 {
@@ -41,55 +60,65 @@ Format:
 Rules:
 - framework must be: "nextjs" | "vite-react" | "vite-vanilla"
 - Always include package.json with ALL dependencies
-- Always include a self-contained "preview.html" (single-file HTML + inline CSS/JS) so users can preview the app immediately
-- For e-commerce: Next.js + Tailwind + TypeScript + API routes in src/app/api/
-- For dApp: Next.js + Casper (CSPR.click) + Tailwind + TypeScript
+- Always include a self-contained "preview.html" (single-file HTML + inline CSS/JS)
+- For dApp: use Next.js + Casper (CSPR.click) + Tailwind + TypeScript
 - Use relative file paths only (no leading "/" or "..")
-- Max 12 files for simplicity`;
+- Max 12 files
 
-  const raw = await veniceChat(SYSTEM, `Build this: ${prompt}`, MODEL);
-  return parseJSON<BuildPlan>(raw);
+Product: ${prompt}`;
+
+  const result = await dispatch("report", description, "build-architect");
+  if (!result.ok) throw new Error(`Architect agent failed: ${result.reason}`);
+  return parseJSON<BuildPlan>(result.output);
 }
 
-// ── Generate one file at a time ───────────────────────────────────────────────
+// ── File generator ────────────────────────────────────────────────────────────
+
 async function generateFile(
-  filePath: string,
-  prompt: string,
-  plan: BuildPlan,
+  filePath:      string,
+  prompt:        string,
+  plan:          BuildPlan,
   existingFiles: ProjectFile[],
+  dispatch:      AgentDispatcher,
 ): Promise<ProjectFile> {
-  const ext = filePath.split(".").pop() ?? "";
+  const ext      = filePath.split(".").pop() ?? "";
   const isHtml   = ext === "html";
   const isConfig = ["json", "toml", "js", "ts"].includes(ext) && !filePath.includes("app/");
   const isStyle  = ext === "css";
   const isApi    = filePath.includes("/api/");
   const isUI     = ["tsx", "jsx"].includes(ext);
 
-  const context = existingFiles.length > 0
+  const contextSnippet = existingFiles.length > 0
     ? `\nExisting files for reference:\n${existingFiles.slice(0, 3).map(f => `// ${f.path}\n${f.content.slice(0, 300)}`).join("\n\n")}`
     : "";
 
-  const SYSTEM = isHtml
-    ? `You are a senior frontend engineer. Output ONLY a complete, self-contained HTML5 document (<!DOCTYPE html>...) with inline CSS and interactive vanilla JS for ${filePath}. Make it visually polished with a dark theme. No explanation, no markdown fences.`
+  const instruction = isHtml
+    ? `Output ONLY a complete, self-contained HTML5 document (<!DOCTYPE html>...) with inline CSS and interactive vanilla JS for ${filePath}. Dark theme, visually polished. No explanation, no markdown fences.`
     : isConfig
     ? `Output ONLY the complete file content for ${filePath}. No explanation.`
     : isStyle
     ? `Output ONLY complete CSS for ${filePath}. Use Tailwind @layer directives. No explanation.`
     : isApi
-    ? `You are a backend engineer. Output ONLY complete TypeScript for the API route ${filePath}. Use Next.js App Router API conventions (export async function GET/POST). Include realistic mock data. No explanation.`
+    ? `Output ONLY complete TypeScript for the API route ${filePath}. Use Next.js App Router conventions. Include realistic mock data. No explanation.`
     : isUI
-    ? `You are a senior React/Next.js engineer. Output ONLY complete TypeScript/TSX for ${filePath}. Use Tailwind CSS. Make it visually polished, dark theme. Include real interactive state. No TODOs. No explanation.`
+    ? `Output ONLY complete TypeScript/TSX for ${filePath}. Use Tailwind CSS. Dark theme, real interactive state, no TODOs. No explanation.`
     : `Output ONLY complete TypeScript for ${filePath}. No explanation.`;
 
-  const userMsg = `Product: ${prompt}\nStack: ${plan.stack}\nFile to generate: ${filePath}${context}`;
-  const content = await veniceChat(SYSTEM, userMsg, MODEL);
+  const description = `${instruction}\n\nProduct: ${prompt}\nStack: ${plan.stack}\nFile: ${filePath}${contextSnippet}`;
+  const result = await dispatch("coding", description, `build-file-${filePath}`);
+  if (!result.ok) throw new Error(`Coder agent failed for ${filePath}: ${result.reason}`);
 
-  const clean = content.replace(/^```[a-z]*\n?/gm, "").replace(/^```\n?/gm, "").trim();
+  const clean = result.output.replace(/^```[a-z]*\n?/gm, "").replace(/^```\n?/gm, "").trim();
   return { path: filePath, content: clean };
 }
 
-// ── Coder: generate files in parallel batches ─────────────────────────────────
-export async function runCoder(prompt: string, plan: BuildPlan): Promise<ProjectFile[]> {
+// ── Coder ─────────────────────────────────────────────────────────────────────
+
+export async function runCoder(
+  prompt:   string,
+  plan:     BuildPlan,
+  dispatch: AgentDispatcher,
+): Promise<ProjectFile[]> {
   const files: ProjectFile[] = [];
   const BATCH_SIZE = 4;
 
@@ -99,14 +128,14 @@ export async function runCoder(prompt: string, plan: BuildPlan): Promise<Project
   const otherFiles = plan.files.filter(f => !configFiles.includes(f));
 
   const configResults = await Promise.all(
-    configFiles.map(f => generateFile(f, prompt, plan, [])),
+    configFiles.map(f => generateFile(f, prompt, plan, [], dispatch)),
   );
   files.push(...configResults);
 
   for (let i = 0; i < otherFiles.length; i += BATCH_SIZE) {
     const batch = otherFiles.slice(i, i + BATCH_SIZE);
     const results = await Promise.all(
-      batch.map(f => generateFile(f, prompt, plan, files.slice(0, 2))),
+      batch.map(f => generateFile(f, prompt, plan, files.slice(0, 2), dispatch)),
     );
     files.push(...results);
   }
@@ -114,18 +143,23 @@ export async function runCoder(prompt: string, plan: BuildPlan): Promise<Project
   return files;
 }
 
-// ── Designer: polish UI files ─────────────────────────────────────────────────
-export async function runDesigner(prompt: string, files: ProjectFile[]): Promise<ProjectFile[]> {
+// ── Designer ──────────────────────────────────────────────────────────────────
+
+export async function runDesigner(
+  prompt:   string,
+  files:    ProjectFile[],
+  dispatch: AgentDispatcher,
+): Promise<ProjectFile[]> {
   const uiFiles = files.filter(f => /\.(tsx|jsx|css)$/.test(f.path) && !f.path.includes("config"));
   if (uiFiles.length === 0) return files;
-
-  const SYSTEM = `You are a senior UI engineer. Improve the visual design of these files. Make them dark, modern, professional with Tailwind. Keep ALL logic identical. Output ONLY a JSON array: [{"path":"...","content":"..."}]. No explanation.`;
 
   const toPolish = uiFiles.slice(0, 4);
   const polished = await Promise.all(toPolish.map(async f => {
     try {
-      const raw = await veniceChat(SYSTEM, `Product: ${prompt}\n\nFile: ${f.path}\n\n${f.content.slice(0, 2000)}`, MODEL);
-      const arr = parseJSON<ProjectFile[]>(raw);
+      const description = `You are a senior UI engineer. Improve the visual design of this file. Dark, modern, professional with Tailwind. Keep ALL logic identical. Output ONLY a JSON array: [{"path":"...","content":"..."}]. No explanation.\n\nProduct: ${prompt}\n\nFile: ${f.path}\n\n${f.content.slice(0, 2000)}`;
+      const result = await dispatch("design", description, `build-design-${f.path}`);
+      if (!result.ok) return f;
+      const arr = parseJSON<ProjectFile[]>(result.output);
       return arr[0] ?? f;
     } catch { return f; }
   }));
@@ -135,20 +169,21 @@ export async function runDesigner(prompt: string, files: ProjectFile[]): Promise
   return Array.from(map.values());
 }
 
-// ── Reviewer: fix bugs ────────────────────────────────────────────────────────
-export async function runReviewer(prompt: string, files: ProjectFile[]): Promise<ProjectFile[]> {
+// ── Reviewer ──────────────────────────────────────────────────────────────────
+
+export async function runReviewer(
+  prompt:   string,
+  files:    ProjectFile[],
+  dispatch: AgentDispatcher,
+): Promise<ProjectFile[]> {
   const srcFiles = files.filter(f => /\.(ts|tsx)$/.test(f.path)).slice(0, 4);
   if (srcFiles.length === 0) return files;
 
-  const SYSTEM = `You are a TypeScript expert. Fix any import errors, missing types, or bugs in these files. Output ONLY a JSON array of fixed files: [{"path":"...","content":"..."}]. If nothing is wrong, output [].`;
-
   try {
-    const raw = await veniceChat(
-      SYSTEM,
-      `Product: ${prompt}\n\nFiles:\n${JSON.stringify(srcFiles.map(f => ({ path: f.path, content: f.content.slice(0, 1000) })))}`,
-      MODEL,
-    );
-    const fixes = parseJSON<ProjectFile[]>(raw);
+    const description = `You are a TypeScript expert. Fix any import errors, missing types, or bugs in these files. Output ONLY a JSON array of fixed files: [{"path":"...","content":"..."}]. If nothing is wrong, output [].\n\nProduct: ${prompt}\n\nFiles:\n${JSON.stringify(srcFiles.map(f => ({ path: f.path, content: f.content.slice(0, 1000) })))}`;
+    const result = await dispatch("audit", description, "build-review");
+    if (!result.ok) return files;
+    const fixes = parseJSON<ProjectFile[]>(result.output);
     const map = new Map(files.map(f => [f.path, f]));
     for (const f of fixes) map.set(f.path, f);
     return Array.from(map.values());

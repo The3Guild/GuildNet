@@ -14,7 +14,6 @@ import {
   flagAgentFailureOnChain,
   type SubmitSignedResult,
 } from "./coordinator";
-import { runAgent } from "./agentRunner";
 import { buildProject } from "./builder";
 import { getReputation, getReputationEvents } from "./reputation";
 import { addSettlement, getSettlements } from "./settlements";
@@ -133,10 +132,6 @@ app.get("/setup/check", async (_req: Request, res: Response) => {
     issues.push("CSPR_CLOUD_AUTH_TOKEN is missing or still a placeholder");
   }
 
-  const veniceKey = safeConfigRead(() => config.veniceApiKey);
-  if (!veniceKey || veniceKey === "your-venice-api-key") {
-    issues.push("VENICE_API_KEY is missing or still a placeholder");
-  }
 
   const agentRegistry   = safeConfigRead(() => config.contracts.agentRegistry);
   const agentReputation = safeConfigRead(() => config.contracts.agentReputation);
@@ -679,71 +674,7 @@ app.post("/agent/register/submit", limiter, async (req: Request, res: Response, 
   } catch (err) { next(err); }
 });
 
-// ── Single-Agent Execution (supports built-in and custom capabilities) ────────
-
-app.post("/agent/:capability/run", limiter, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const capability = req.params.capability.trim();
-    const { taskId, description, context = "" } = req.body as {
-      taskId: string; description: string; context?: string;
-    };
-
-    if (!capability) {
-      res.status(400).json({ error: "capability is required" });
-      return;
-    }
-    if (!taskId || !description?.trim()) {
-      res.status(400).json({ error: "taskId and description are required" });
-      return;
-    }
-    const parsedTaskId = parsePositiveBigInt(String(taskId));
-    if (parsedTaskId === null) {
-      res.status(400).json({ error: `taskId must be a non-negative integer, got "${taskId}"` });
-      return;
-    }
-
-    const result = await runAgent(capability, parsedTaskId, description, context);
-    res.json({
-      capability:   result.capability,
-      agentAddress: result.agentAddress,
-      output:       result.output,
-    });
-  } catch (err) { next(err); }
-});
-
-app.post("/api/agents/run", limiter, async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const { taskId = "0", capability, description, context = "" } = req.body as {
-      taskId?:     string;
-      capability:  string;
-      description: string;
-      context?:    string;
-    };
-
-    if (!capability?.trim()) {
-      res.status(400).json({ error: "capability is required" });
-      return;
-    }
-    if (!description?.trim()) {
-      res.status(400).json({ error: "description is required" });
-      return;
-    }
-    const parsedTaskId = parsePositiveBigInt(String(taskId));
-    if (parsedTaskId === null) {
-      res.status(400).json({ error: `taskId must be a non-negative integer, got "${taskId}"` });
-      return;
-    }
-
-    const result = await runAgent(capability.trim(), parsedTaskId, description, context);
-    res.json({
-      output:       result.output,
-      capability:   result.capability,
-      agentAddress: result.agentAddress,
-    });
-  } catch (err) { next(err); }
-});
-
-// ── Endpoint Verification (SSRF-protected + matches A2A contract) ────────────
+// ── Endpoint Verification// ── Endpoint Verification (SSRF-protected + matches A2A contract) ────────────
 
 app.post("/verify-endpoint", limiter, async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -850,14 +781,28 @@ app.post("/enhance", limiter, async (req: Request, res: Response, next: NextFunc
       res.status(400).json({ error: "originalOutput and feedback are required" });
       return;
     }
-    const { veniceChat } = await import("./agents/venice");
-    const SYSTEM = `You are a ${capability} specialist. You previously produced an output. The user wants it improved. Apply their feedback precisely and return the complete revised output — no explanations, just the improved content.`;
-    const enhanced = await veniceChat(
-      SYSTEM,
-      `Original output:\n${originalOutput}\n\nUser feedback:\n${feedback}\n\nRevised output:`,
-      "mistral-small-3-2-24b-instruct",
+
+    // Dispatch to the top agent for this capability.
+    // The description is the enhancement prompt; context is the original output.
+    const { getAgentsByCapability } = await import("./agentStore");
+    const { dispatchToAgent } = await import("./a2a");
+    const agents = getAgentsByCapability(capability);
+    if (!agents[0]) {
+      res.status(503).json({ error: `No registered agent for capability "${capability}" — cannot enhance` });
+      return;
+    }
+    const dispatch = await dispatchToAgent(
+      agents[0],
+      capability,
+      `Revise the following output according to this feedback. Return ONLY the revised content.\n\nFeedback: ${feedback}\n\nRevised output:`,
+      "enhance",
+      originalOutput.slice(0, 4000),
     );
-    res.json({ enhanced });
+    if (!dispatch.ok) {
+      res.status(502).json({ error: `Agent failed to enhance: ${dispatch.reason}` });
+      return;
+    }
+    res.json({ enhanced: dispatch.output });
   } catch (err) { next(err); }
 });
 
@@ -865,7 +810,21 @@ app.post("/build", limiter, async (req: Request, res: Response, next: NextFuncti
   try {
     const { prompt } = req.body as { prompt: string };
     if (!prompt?.trim()) { res.status(400).json({ error: "prompt is required" }); return; }
-    const result = await buildProject(prompt);
+
+    // Build requires coding, design, audit, and report agents.
+    const { getAgentsByCapability } = await import("./agentStore");
+    const { makeStoreDispatcher } = await import("./a2a");
+    const neededCaps = ["coding", "design", "audit", "report"] as const;
+    const missingCaps = neededCaps.filter(c => getAgentsByCapability(c).length === 0);
+    if (missingCaps.length > 0) {
+      res.status(503).json({
+        error: `Build requires registered agents for: ${missingCaps.join(", ")}. Register agents for these capabilities first.`,
+      });
+      return;
+    }
+
+    const dispatch = makeStoreDispatcher(cap => getAgentsByCapability(cap)[0]);
+    const result = await buildProject(prompt, dispatch);
     res.json({
       success:  result.success,
       plan:     result.plan,

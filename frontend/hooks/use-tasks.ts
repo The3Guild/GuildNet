@@ -12,6 +12,7 @@ export interface TaskRecord {
   design?:              string;
   audit?:               string;
   customOutputs?:       Record<string, string>;
+  failedCapabilities?:  Array<{ capability: string; reason: string }>;
   status:               "completed" | "running" | "error";
   createdAt:            number;
 }

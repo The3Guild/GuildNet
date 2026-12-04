@@ -14,7 +14,6 @@ describe("config defaults", () => {
   it("uses default port 3000 when PORT is not set", async () => {
     process.env = {
       CSPR_CLOUD_AUTH_TOKEN: "test-token",
-      VENICE_API_KEY: "test-key",
       AGENT_REGISTRY_HASH: "hash-a",
       AGENT_REPUTATION_HASH: "hash-b",
       TASK_COORDINATOR_HASH: "hash-c",
@@ -27,7 +26,6 @@ describe("config defaults", () => {
     process.env = {
       PORT: "4000",
       CSPR_CLOUD_AUTH_TOKEN: "test-token",
-      VENICE_API_KEY: "test-key",
       AGENT_REGISTRY_HASH: "hash-a",
       AGENT_REPUTATION_HASH: "hash-b",
       TASK_COORDINATOR_HASH: "hash-c",
@@ -39,7 +37,6 @@ describe("config defaults", () => {
   it("falls back to default Casper RPC", async () => {
     process.env = {
       CSPR_CLOUD_AUTH_TOKEN: "test-token",
-      VENICE_API_KEY: "test-key",
       AGENT_REGISTRY_HASH: "hash-a",
       AGENT_REPUTATION_HASH: "hash-b",
       TASK_COORDINATOR_HASH: "hash-c",
@@ -52,6 +49,6 @@ describe("config defaults", () => {
     process.env = {};
     const { config } = await import("../config");
     expect(() => config.contracts.agentRegistry).toThrow("Missing env var: AGENT_REGISTRY_HASH");
-    expect(() => config.veniceApiKey).toThrow("Missing env var: VENICE_API_KEY");
+    // VENICE_API_KEY removed — coordinator dispatches to agents only
   });
 });

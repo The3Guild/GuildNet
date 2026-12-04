@@ -38,10 +38,7 @@ services:
       - key: CSPR_CLOUD_BASE_URL
         value: https://api.cspr.cloud
       - key: VENICE_API_KEY
-        sync: false
-      - key: VENICE_BASE_URL
-        value: https://api.venice.ai/api/v1
-      - key: X402_FACILITATOR_URL
+        sync: false      - key: X402_FACILITATOR_URL
         value: https://x402-facilitator.cspr.cloud
       - key: X402_ASSET_PACKAGE
         value: 3d80df21ba4ee4d66a2a1f60c32570dd5685e4b279f6538162a5fd1314847c1e

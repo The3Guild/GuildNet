@@ -1,8 +1,10 @@
 /**
- * builder.ts — Safe AI project generator (no server-side shell execution)
+ * builder.ts — Safe AI project generator (agent-dispatch edition)
  *
  * Generates multi-file project code + an optional standalone preview.html
- * using Venice AI (architect → coder → designer → reviewer → static validator).
+ * using registered agents (architect → coder → designer → reviewer → auto-fix).
+ * The coordinator injects a dispatch function; this module has no inference
+ * capability of its own.
  *
  * Security:
  * - Never runs `execSync` or `spawn` on LLM-generated commands (eliminates RCE).
@@ -20,6 +22,7 @@ import {
   type ProjectFile,
   type BuildPlan,
 } from "./agents/builder";
+import { type AgentDispatcher } from "./a2a";
 
 export interface BuildResult {
   prompt:   string;
@@ -121,19 +124,17 @@ export function validateFile(file: ProjectFile, allPaths: Set<string>): string[]
 }
 
 async function attemptFix(
-  file: ProjectFile,
-  issues: string[],
+  file:     ProjectFile,
+  issues:   string[],
+  dispatch: AgentDispatcher,
 ): Promise<ProjectFile | null> {
   if (issues.length === 0) return file;
 
-  const { veniceChat } = await import("./agents/venice");
-  const MODEL = "mistral-small-3-2-24b-instruct";
-
-  const SYSTEM = `You are a TypeScript/React code fixer. A generated file has issues.
+  const description = `You are a TypeScript/React code fixer. A generated file has issues.
 Fix ONLY the listed problems. Output the complete corrected file content.
-No explanation, no markdown fences — just the raw file content.`;
+No explanation, no markdown fences — just the raw file content.
 
-  const userMsg = `File: ${file.path}
+File: ${file.path}
 Issues: ${issues.join("; ")}
 
 Current content:
@@ -142,18 +143,16 @@ ${file.content.slice(0, 4000)}
 Output the fixed file:`;
 
   try {
-    const fixed = await veniceChat(SYSTEM, userMsg, MODEL);
-    const cleaned = fixed.replace(/^```[a-z]*\n?/gm, "").replace(/^```\n?/gm, "").trim();
-    if (cleaned.length > 20) {
-      return { path: file.path, content: cleaned };
-    }
+    const result = await dispatch("audit", description, `fix-${file.path}`);
+    if (!result.ok) return null;
+    const cleaned = result.output.replace(/^```[a-z]*\n?/gm, "").replace(/^```\n?/gm, "").trim();
+    return cleaned.length > 20 ? { path: file.path, content: cleaned } : null;
   } catch {
-    // Keep original if fix call fails
+    return null;
   }
-  return null;
 }
 
-export async function buildProject(prompt: string): Promise<BuildResult> {
+export async function buildProject(prompt: string, dispatch: AgentDispatcher): Promise<BuildResult> {
   const logs: string[] = [];
   const log = (msg: string) => {
     console.log(`[Builder] ${msg}`);
@@ -161,17 +160,15 @@ export async function buildProject(prompt: string): Promise<BuildResult> {
   };
 
   log("Architecting project structure…");
-  const plan = await runArchitect(prompt);
+  const plan = await runArchitect(prompt, dispatch);
 
-  // Filter any unsafe paths out of the plan before coding
   plan.files = plan.files
     .map(sanitizeProjectPath)
     .filter((p): p is string => p !== null);
 
   log(`Coding ${plan.files.length} files…`);
-  let files = await runCoder(prompt, plan);
+  let files = await runCoder(prompt, plan, dispatch);
 
-  // Sanitize paths returned by coder
   files = files
     .map(f => {
       const safe = sanitizeProjectPath(f.path);
@@ -179,14 +176,12 @@ export async function buildProject(prompt: string): Promise<BuildResult> {
     })
     .filter((f): f is ProjectFile => f !== null);
 
-  // Sequential polish: Designer first, then Reviewer (so Reviewer preserves Designer's UI changes)
   log("Designing UI…");
-  files = await runDesigner(prompt, files);
+  files = await runDesigner(prompt, files, dispatch);
 
   log("Reviewing TypeScript & logic…");
-  files = await runReviewer(prompt, files);
+  files = await runReviewer(prompt, files, dispatch);
 
-  // Re-sanitize paths after designer/reviewer
   files = files
     .map(f => {
       const safe = sanitizeProjectPath(f.path);
@@ -204,7 +199,7 @@ export async function buildProject(prompt: string): Promise<BuildResult> {
     const issues = validateFile(files[i], allPaths);
     if (issues.length > 0) {
       log(`${files[i].path}: ${issues.join("; ")}`);
-      const fixed = await attemptFix(files[i], issues);
+      const fixed = await attemptFix(files[i], issues, dispatch);
       if (fixed) {
         files[i] = fixed;
         fixedCount++;

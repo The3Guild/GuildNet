@@ -27,7 +27,6 @@ describe("Express API integration tests", () => {
   });
 
   it("GET /setup/check returns 200 with issues (never 500) when env vars are missing", async () => {
-    delete process.env.VENICE_API_KEY;
     delete process.env.CSPR_CLOUD_AUTH_TOKEN;
     delete process.env.AGENT_REGISTRY_HASH;
 
@@ -35,7 +34,8 @@ describe("Express API integration tests", () => {
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(false);
     expect(Array.isArray(res.body.issues)).toBe(true);
-    expect(res.body.issues.length).toBeGreaterThanOrEqual(3);
+    // VENICE_API_KEY removed — only CSPR_CLOUD_AUTH_TOKEN + AGENT_REGISTRY_HASH missing
+    expect(res.body.issues.length).toBeGreaterThanOrEqual(2);
   });
 
   it("GET /wallet/account-hash converts Casper public key to account hash", async () => {
