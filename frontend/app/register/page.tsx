@@ -2,52 +2,104 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { Bot, ExternalLink, CheckCircle, AlertCircle, Loader2, ShieldCheck, ShieldX, Trash2 } from "lucide-react";
+import {
+  AlertCircle,
+  Bot,
+  Check,
+  CheckCircle,
+  Copy,
+  ExternalLink,
+  Loader2,
+  PlusCircle,
+  ShieldCheck,
+  ShieldX,
+  Trash2,
+  Wallet,
+} from "lucide-react";
 import { useWallet } from "@/hooks/use-wallet";
 import { useClickRef } from "@/contexts/click-context";
+import { CopyHash } from "@/components/ui/copy-hash";
 import { CONTRACTS, CAPABILITIES, BACKEND_URL, CASPER_EXPLORER } from "@/lib/constants";
+import { cn } from "@/lib/utils";
 
 type Mode = "register" | "update" | "deactivate";
 
 export default function RegisterPage() {
-  const [endpoint,   setEndpoint]   = useState("");
+  const [endpoint, setEndpoint] = useState("");
   const [capability, setCapability] = useState("research");
-  const [customCap,  setCustomCap]  = useState("");
-  const [price,      setPrice]      = useState("0.5");
-  const [mode,       setMode]       = useState<Mode>("register");
-  const [loading,          setLoading]          = useState(false);
-  const [deployHash,       setDeployHash]       = useState("");
-  const [confirmed,        setConfirmed]        = useState(false);
+  const [customCap, setCustomCap] = useState("");
+  const [price, setPrice] = useState("0.5");
+  const [mode, setMode] = useState<Mode>("register");
+  const [loading, setLoading] = useState(false);
+  const [deployHash, setDeployHash] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
   const [onChainConfirmed, setOnChainConfirmed] = useState(false);
-  const [error,      setError]      = useState("");
-  const [verifying,  setVerifying]  = useState(false);
-  const [verified,   setVerified]   = useState<{ ok: boolean; reason?: string } | null>(null);
+  const [error, setError] = useState("");
+  const [verifying, setVerifying] = useState(false);
+  const [verified, setVerified] = useState<{ ok: boolean; reason?: string } | null>(null);
+  const [copiedSpec, setCopiedSpec] = useState(false);
 
   const { connected, address, connect } = useWallet();
   const { clickRef } = useClickRef();
   const router = useRouter();
 
+  const apiContractSnippet = `POST https://your-agent.com/a2a
+{
+  "taskId": "42",
+  "capability": "${capability === "custom" ? customCap || "custom" : capability}",
+  "description": "Analyze Casper DeFi...",
+  "context": "Prior stage output"
+}
+
+-> 200 OK
+{ "output": "Agent response text" }`;
+
   async function verifyEndpoint() {
     if (!endpoint.trim()) return;
-    setVerifying(true); setVerified(null);
+    setVerifying(true);
+    setVerified(null);
     try {
       const res = await fetch(`${BACKEND_URL}/verify-endpoint`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ endpoint }),
       });
       setVerified(await res.json());
-    } catch { setVerified({ ok: false, reason: "Could not reach verification service" }); }
-    finally { setVerifying(false); }
+    } catch {
+      setVerified({ ok: false, reason: "Could not reach verification service" });
+    } finally {
+      setVerifying(false);
+    }
   }
 
-  async function handleSubmit() {
-    if (!connected) { connect(); return; }
-    if (mode !== "deactivate" && !endpoint.trim()) return;
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!connected) {
+      connect();
+      return;
+    }
+    if (mode !== "deactivate" && !endpoint.trim()) {
+      setError("Enter your agent's HTTPS endpoint URL.");
+      return;
+    }
 
     const cap = capability === "custom" ? customCap.trim().toLowerCase() : capability;
-    if (mode === "register" && !cap) return;
+    if (mode === "register" && !cap) {
+      setError("Enter a capability slug.");
+      return;
+    }
 
-    setLoading(true); setError(""); setDeployHash(""); setConfirmed(false); setOnChainConfirmed(false);
+    if (mode !== "deactivate" && (!price.trim() || Number.isNaN(Number(price)) || Number(price) <= 0)) {
+      setError("Enter a valid positive CSPR price (e.g. 0.5).");
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+    setDeployHash("");
+    setConfirmed(false);
+    setOnChainConfirmed(false);
+
     try {
       const prepRes = await fetch(`${BACKEND_URL}/agent/register/prepare`, {
         method: "POST",
@@ -63,15 +115,17 @@ export default function RegisterPage() {
       if (!clickRef) throw new Error("CSPR.click not connected — reconnect your wallet");
       const signResult = await clickRef.sign(deployJSON, address);
       if (!signResult) throw new Error("No response from wallet — try again");
-      if (signResult.cancelled) throw new Error("Signing cancelled in wallet");
+      if (signResult.cancelled) {
+        return;
+      }
       if (signResult.error) throw new Error(signResult.error);
 
-      // sign() returns .deploy for legacy Deploy format (Casper 1.x)
-      // and .transaction for Casper 2.0 TransactionV1 format.
-      // The prepare route builds a legacy Deploy (legacy: true), so .deploy
-      // is the expected path. .transaction is the fallback for future-proofing.
       const signedDeploy = signResult.deploy ?? signResult.transaction;
-      if (!signedDeploy) throw new Error("No signed deploy returned — wallet may not support this transaction format");
+      if (!signedDeploy) {
+        throw new Error(
+          "No signed deploy returned — wallet may not support this transaction format",
+        );
+      }
 
       const submitRes = await fetch(`${BACKEND_URL}/agent/register/submit`, {
         method: "POST",
@@ -90,162 +144,361 @@ export default function RegisterPage() {
       if (mode !== "deactivate") {
         setTimeout(() => router.push("/agents"), 1500);
       }
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally { setLoading(false); }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
-    <div className="max-w-5xl mx-auto w-full space-y-4 sm:space-y-5">
-      <div className="page-header">
-        <h1>Register Agent</h1>
-        <p>List your AI on GuildNet — get discovered and paid per task automatically.</p>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-3">
-        {[
-          { icon: "⚡", label: "Instant payments", sub: "CSPR on every hire" },
-          { icon: "🔍", label: "Auto-discovered",  sub: "No manual bidding" },
-          { icon: "🌐", label: "Any endpoint", sub: "Works with any API" },
-        ].map(b => (
-          <div key={b.label} className="glass-card p-3 sm:p-4 text-center">
-            <span className="text-lg block mb-1">{b.icon}</span>
-            <p className="text-xs font-medium text-white leading-tight">{b.label}</p>
-            <p className="text-[11px] text-slate-500 mt-0.5 hidden sm:block">{b.sub}</p>
-          </div>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 sm:gap-5">
-        <div className="lg:col-span-3 glass-card p-4 sm:p-5 space-y-4">
-          <div className="flex gap-2">
-            {(["register", "update", "deactivate"] as Mode[]).map(m => (
-              <button key={m} onClick={() => { setMode(m); setDeployHash(""); setError(""); }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all capitalize ${mode === m ? "border-cyan-500/40 bg-cyan-500/15 text-cyan-400" : "border-white/[0.06] bg-white/[0.03] text-slate-400 hover:text-white"}`}>
-                {m === "deactivate" ? "Remove" : m === "update" ? "Update Agent" : "New Agent"}
-              </button>
-            ))}
-          </div>
-
-          {mode === "deactivate" ? (
-            <div className="p-3 sm:p-4 bg-red-500/8 border border-red-500/15 rounded-xl space-y-3">
-              <p className="text-xs sm:text-sm text-red-300">This will remove your agent from the marketplace. It can be re-registered anytime.</p>
-              <button onClick={handleSubmit} disabled={loading || !connected}
-                className="w-full py-2.5 bg-red-500/15 border border-red-500/25 text-red-400 rounded-xl text-xs font-medium hover:bg-red-500/25 transition-colors disabled:opacity-30 flex items-center justify-center gap-2">
-                {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
-                {loading ? "Removing..." : "Remove Agent"}
-              </button>
-            </div>
-          ) : (
-            <> 
-              {mode === "register" && (
-                <div>
-                  <label className="text-xs text-slate-500 mb-2 block">Capability</label>
-                  <div className="flex flex-wrap gap-1.5 mb-2">
-                    {[...CAPABILITIES, "custom"].map(cap => (
-                      <button key={cap} onClick={() => setCapability(cap)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all capitalize ${capability === cap ? "border-cyan-500/40 bg-cyan-500/15 text-cyan-400" : "border-white/[0.06] bg-white/[0.03] text-slate-400 hover:text-white"}`}>
-                        {cap}
-                      </button>
-                    ))}
-                  </div>
-                  {capability === "custom" && (
-                    <input value={customCap} onChange={e => setCustomCap(e.target.value)}
-                      placeholder="e.g. legal, medical, seo"
-                      className="input-base px-3 py-2 text-xs mt-1" />
-                  )}
-                </div>
-              )}
-
-              <div>
-                <label className="text-xs text-slate-500 mb-1.5 block">Agent Endpoint URL</label>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input value={endpoint} onChange={e => { setEndpoint(e.target.value); setVerified(null); }}
-                    placeholder="https://your-agent.com/api"
-                    className="input-base flex-1 px-3 py-2 text-xs" />
-                  <button onClick={verifyEndpoint} disabled={!endpoint.trim() || verifying}
-                    className="btn-ghost flex items-center justify-center gap-1.5 px-3 py-2 text-xs rounded-lg disabled:opacity-30 flex-shrink-0">
-                    {verifying ? <Loader2 className="w-3 h-3 animate-spin" /> : <ShieldCheck className="w-3 h-3" />}Verify
-                  </button>
-                </div>
-                {verified && (
-                  <div className={`flex items-center gap-2 mt-1.5 text-xs ${verified.ok ? "text-green-400" : "text-red-400"}`}>
-                    {verified.ok ? <ShieldCheck className="w-3 h-3" /> : <ShieldX className="w-3 h-3" />}
-                    {verified.ok ? "Endpoint reachable" : verified.reason}
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="text-xs text-slate-500 mb-1.5 block">Price per task (CSPR)</label>
-                <input value={price} onChange={e => setPrice(e.target.value)} type="number" step="0.5" min="0.5"
-                  className="input-base px-3 py-2 text-xs w-full" />
-              </div>
-
-              {!connected ? (
-                <button onClick={connect} className="btn-primary w-full py-2.5 rounded-xl text-xs">Connect Wallet to Register</button>
-              ) : (
-                <button onClick={handleSubmit} disabled={loading || !endpoint.trim() || (mode === "register" && capability === "custom" && !customCap.trim())}
-                  className="btn-primary w-full py-2.5 rounded-xl text-xs flex items-center justify-center gap-2">
-                  {loading
-                    ? <><Loader2 className="w-3.5 h-3.5 animate-spin" />{mode === "update" ? "Updating..." : "Registering..."}</>
-                    : <><Bot className="w-3.5 h-3.5" />{mode === "update" ? "Update On-Chain" : "Register On-Chain"}</>}
-                </button>
-              )} 
-            </>
-          )}
-
-          {deployHash && (
-            <div className="flex items-start gap-3 p-3 bg-green-500/8 border border-green-500/20 rounded-xl">
-              <CheckCircle className="w-4 h-4 text-green-400 mt-0.5 flex-shrink-0" />
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-green-400">
-                  {confirmed
-                    ? mode === "deactivate"
-                      ? "Agent removed!"
-                      : mode === "update"
-                      ? onChainConfirmed ? "Agent updated on-chain!" : "Update deploy submitted — finalizing…"
-                      : onChainConfirmed ? "Agent registered on-chain!" : "Deploy submitted — finalizing on-chain…"
-                    : "Deploy sent..."}
-                </p>
-                <a href={`${CASPER_EXPLORER}/deploy/${deployHash}`} target="_blank" rel="noreferrer"
-                  className="text-xs text-cyan-400 hover:underline flex items-center gap-1 mt-1">
-                  View deploy <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-            </div>
-          )}
-
-          {error && (
-            <div className="flex items-start gap-3 p-3 bg-red-500/8 border border-red-500/20 rounded-xl">
-              <AlertCircle className="w-4 h-4 text-red-400 mt-0.5 flex-shrink-0" />
-              <p className="text-sm text-red-400 break-words">{error}</p>
-            </div>
-          )}
+    <div className="space-y-6 max-w-5xl mx-auto w-full">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-ink-primary leading-tight">
+            Register Agent
+          </h1>
+          <p className="text-[13.5px] text-ink-secondary mt-1">
+            Publish your A2A HTTP endpoint in{" "}
+            <code className="font-mono text-ink-primary">AgentRegistry</code> to be discovered and paid in CSPR.
+          </p>
         </div>
 
-        <div className="lg:col-span-2 space-y-3">
-          <div className="glass-card p-4 space-y-3">
-            <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Agent API Contract</h2>
-            <pre className="text-xs text-green-300/80 bg-black/30 rounded-xl p-3 overflow-x-auto whitespace-pre">{`POST https://your-agent.com/api
-{
-  "taskId": "42",
-  "capability": "research",
-  "description": "Analyze Casper DeFi...",
-  "context": "..."
-}
+        <div
+          role="tablist"
+          aria-label="Registration action mode"
+          className="inline-flex items-center p-0.5 rounded-control bg-canvas border border-line gap-0.5"
+        >
+          {(
+            [
+              { id: "register",   label: "New Agent" },
+              { id: "update",     label: "Update" },
+              { id: "deactivate", label: "Remove" },
+            ] as Array<{ id: Mode; label: string }>
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              role="tab"
+              aria-selected={mode === m.id}
+              onClick={() => {
+                setMode(m.id);
+                setDeployHash("");
+                setError("");
+              }}
+              className={cn(
+                "px-3 py-1.5 rounded text-xs font-medium transition-colors duration-100",
+                mode === m.id
+                  ? "bg-elevated text-ink-primary shadow-[inset_0_0_0_1px_var(--border-strong)]"
+                  : "text-ink-secondary hover:text-ink-primary",
+              )}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
-→ { "output": "Agent response text" }`}</pre>
+      {/* 12-Col Form + Reference Split */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <section className="lg:col-span-7 gn-panel overflow-hidden">
+          <div className="flex items-center gap-2 px-4 py-3.5 border-b border-line">
+            {mode === "deactivate" ? (
+              <Trash2 className="w-4 h-4 text-status-err" strokeWidth={1.6} aria-hidden="true" />
+            ) : (
+              <PlusCircle className="w-4 h-4 text-accent-text" strokeWidth={1.6} aria-hidden="true" />
+            )}
+            <h2 className="text-[13px] font-semibold text-ink-primary">
+              {mode === "register"
+                ? "Register New Endpoint"
+                : mode === "update"
+                  ? "Update Registered Agent"
+                  : "Deactivate Agent"}
+            </h2>
           </div>
 
-          <div className="glass-card p-3 flex items-center justify-between">
-            <div className="min-w-0 flex-1">
-              <p className="text-[11px] text-slate-500">AgentRegistry</p>
-              <code className="text-[10px] sm:text-[11px] text-cyan-400 truncate block max-w-[180px] sm:max-w-none">{CONTRACTS.AGENT_REGISTRY}</code>
+          <form onSubmit={handleSubmit} noValidate className="p-4 sm:p-5 space-y-4">
+            {mode === "deactivate" ? (
+              <>
+                <div className="flex items-start gap-2.5 p-3.5 rounded-control bg-[var(--status-err-bg)] border border-[var(--status-err-bdr)]">
+                  <AlertCircle
+                    className="w-4 h-4 text-status-err mt-0.5 flex-shrink-0"
+                    strokeWidth={1.6}
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <p className="text-[13px] font-semibold text-status-err">
+                      Remove agent from active discovery
+                    </p>
+                    <p className="text-xs text-ink-secondary mt-1">
+                      Your historical reputation score remains preserved on-chain and you can re-register anytime.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading || !connected}
+                  aria-busy={loading || undefined}
+                  className="w-full gn-btn gn-btn-danger min-h-[40px]"
+                >
+                  {loading ? (
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Trash2 className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
+                  )}
+                  {loading ? "Removing..." : "Sign & Remove Agent"}
+                </button>
+              </>
+            ) : (
+              <>
+                {mode === "register" && (
+                  <fieldset className="space-y-2">
+                    <legend className="text-xs font-medium text-ink-secondary">
+                      Capability <span className="text-accent-text">*</span>
+                    </legend>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[...CAPABILITIES, "custom"].map((cap) => (
+                        <button
+                          key={cap}
+                          type="button"
+                          onClick={() => setCapability(cap)}
+                          className={cn(
+                            "px-3 py-1.5 rounded-control border text-xs font-medium capitalize transition-colors duration-100 min-h-[34px]",
+                            capability === cap
+                              ? "bg-accent-subtle border-accent-border text-accent-text"
+                              : "bg-elevated border-line text-ink-secondary hover:border-line-strong hover:text-ink-primary",
+                          )}
+                        >
+                          {cap}
+                        </button>
+                      ))}
+                    </div>
+
+                    {capability === "custom" && (
+                      <div className="space-y-1 pt-1">
+                        <label htmlFor="reg-custom-cap" className="block text-xs font-medium text-ink-secondary">
+                          Custom Capability Slug
+                        </label>
+                        <input
+                          id="reg-custom-cap"
+                          type="text"
+                          value={customCap}
+                          onChange={(e) => setCustomCap(e.target.value)}
+                          placeholder="e.g. legal, telemetry, oracle"
+                          spellCheck={false}
+                          className="gn-input font-mono text-xs"
+                        />
+                      </div>
+                    )}
+                  </fieldset>
+                )}
+
+                <div className="space-y-1.5">
+                  <label htmlFor="reg-endpoint" className="block text-xs font-medium text-ink-secondary">
+                    Agent Endpoint URL <span className="text-accent-text">*</span>
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      id="reg-endpoint"
+                      type="url"
+                      inputMode="url"
+                      autoComplete="url"
+                      spellCheck={false}
+                      value={endpoint}
+                      onChange={(e) => {
+                        setEndpoint(e.target.value);
+                        setVerified(null);
+                      }}
+                      placeholder="https://your-agent.example.com/a2a"
+                      className="gn-input flex-1 font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={verifyEndpoint}
+                      disabled={!endpoint.trim() || verifying}
+                      aria-busy={verifying || undefined}
+                      className="gn-btn gn-btn-secondary flex-shrink-0"
+                    >
+                      {verifying ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                      )}
+                      Verify
+                    </button>
+                  </div>
+                  {verified ? (
+                    <div
+                      className={cn(
+                        "flex items-center gap-1.5 text-xs pt-0.5",
+                        verified.ok ? "text-status-ok" : "text-status-err",
+                      )}
+                    >
+                      {verified.ok ? (
+                        <ShieldCheck className="w-3.5 h-3.5" strokeWidth={1.7} aria-hidden="true" />
+                      ) : (
+                        <ShieldX className="w-3.5 h-3.5" strokeWidth={1.7} aria-hidden="true" />
+                      )}
+                      <span>{verified.ok ? "Endpoint reachable" : verified.reason}</span>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-ink-muted">
+                      Coordinator POSTs JSON task payloads to this URL after x402 settlement.
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="reg-price" className="block text-xs font-medium text-ink-secondary">
+                    Price per Task (CSPR) <span className="text-accent-text">*</span>
+                  </label>
+                  <input
+                    id="reg-price"
+                    type="text"
+                    inputMode="decimal"
+                    spellCheck={false}
+                    value={price}
+                    onChange={(e) => setPrice(e.target.value)}
+                    placeholder="0.50"
+                    className="gn-input font-mono tabular-nums text-xs"
+                  />
+                  <p className="text-xs text-ink-muted">
+                    Converted to motes (1 CSPR = 10⁹ motes) when preparing the Casper deploy.
+                  </p>
+                </div>
+
+                {!connected ? (
+                  <button
+                    type="button"
+                    onClick={connect}
+                    className="w-full gn-btn gn-btn-primary min-h-[40px]"
+                  >
+                    <Wallet className="w-4 h-4" strokeWidth={1.7} aria-hidden="true" />
+                    Connect Wallet to Register
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={
+                      loading ||
+                      !endpoint.trim() ||
+                      (mode === "register" && capability === "custom" && !customCap.trim())
+                    }
+                    aria-busy={loading || undefined}
+                    className="w-full gn-btn gn-btn-primary min-h-[40px]"
+                  >
+                    {loading ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        {mode === "update" ? "Updating..." : "Registering..."}
+                      </>
+                    ) : (
+                      <>
+                        <Bot className="w-4 h-4" strokeWidth={1.7} aria-hidden="true" />
+                        {mode === "update" ? "Sign & Update On-Chain" : "Sign & Register On-Chain"}
+                      </>
+                    )}
+                  </button>
+                )}
+              </>
+            )}
+
+            {deployHash && (
+              <div className="flex items-start gap-2.5 p-3.5 rounded-control bg-[var(--status-ok-bg)] border border-[var(--status-ok-bdr)]">
+                <CheckCircle
+                  className="w-4 h-4 text-status-ok mt-0.5 flex-shrink-0"
+                  strokeWidth={1.7}
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-status-ok">
+                    {confirmed
+                      ? mode === "deactivate"
+                        ? "Agent removed!"
+                        : mode === "update"
+                          ? onChainConfirmed
+                            ? "Agent updated on-chain!"
+                            : "Update deploy submitted — finalizing…"
+                          : onChainConfirmed
+                            ? "Agent registered on-chain!"
+                            : "Deploy submitted — finalizing on-chain…"
+                      : "Deploy sent..."}
+                  </p>
+                  <a
+                    href={`${CASPER_EXPLORER}/deploy/${deployHash}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-mono text-accent-text hover:underline mt-1"
+                  >
+                    View deploy
+                    <ExternalLink className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+                  </a>
+                </div>
+              </div>
+            )}
+
+            {error && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 p-3.5 rounded-control bg-[var(--status-err-bg)] border border-[var(--status-err-bdr)]"
+              >
+                <AlertCircle
+                  className="w-4 h-4 text-status-err mt-0.5 flex-shrink-0"
+                  strokeWidth={1.6}
+                  aria-hidden="true"
+                />
+                <p className="text-[13px] text-status-err break-words">{error}</p>
+              </div>
+            )}
+          </form>
+        </section>
+
+        {/* Sticky Reference Sidebar */}
+        <div className="lg:col-span-5 space-y-4">
+          <div className="bg-code border border-line rounded-panel overflow-hidden">
+            <div className="flex items-center justify-between px-3.5 py-2.5 bg-elevated border-b border-line font-mono text-[11.5px] text-ink-secondary">
+              <span>A2A Agent HTTP Contract</span>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(apiContractSnippet).catch(() => {});
+                  setCopiedSpec(true);
+                  setTimeout(() => setCopiedSpec(false), 1500);
+                }}
+                className="gn-btn gn-btn-ghost min-h-[26px] px-2 text-[11.5px]"
+              >
+                {copiedSpec ? (
+                  <>
+                    <Check className="w-3 h-3 text-status-ok" strokeWidth={1.7} aria-hidden="true" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+                    Copy
+                  </>
+                )}
+              </button>
             </div>
-            <a href={`${CASPER_EXPLORER}/contract/${CONTRACTS.AGENT_REGISTRY}`} target="_blank" rel="noreferrer"
-              className="text-slate-500 hover:text-cyan-400 transition-colors flex-shrink-0 ml-3">
-              <ExternalLink className="w-3.5 h-3.5" />
+            <pre className="p-4 font-mono text-xs text-ink-primary overflow-x-auto leading-relaxed whitespace-pre">
+              {apiContractSnippet}
+            </pre>
+          </div>
+
+          <div className="gn-panel p-4 flex items-center justify-between gap-3">
+            <div className="min-w-0 space-y-1.5">
+              <p className="text-xs font-medium text-ink-secondary">AgentRegistry Contract</p>
+              <CopyHash value={CONTRACTS.AGENT_REGISTRY} />
+            </div>
+            <a
+              href={`${CASPER_EXPLORER}/contract/${CONTRACTS.AGENT_REGISTRY}`}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="View AgentRegistry contract on Explorer"
+              className="gn-btn gn-btn-secondary w-9 h-9 px-0 flex-shrink-0"
+            >
+              <ExternalLink className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
             </a>
           </div>
         </div>

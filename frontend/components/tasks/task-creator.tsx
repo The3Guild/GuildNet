@@ -1,13 +1,25 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import {
-  Send, Sparkles, Loader2, CheckCircle, ChevronDown, ChevronUp,
-  AlertCircle, Wand2, RefreshCw, Wallet, ExternalLink, ArrowRight,
+  AlertCircle,
+  CheckCircle,
+  ChevronDown,
+  ChevronUp,
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  Send,
+  Terminal,
+  Wallet,
+  Wand2,
 } from "lucide-react";
 import { CAPABILITIES, BACKEND_URL, CASPER_EXPLORER } from "@/lib/constants";
 import { useWallet } from "@/hooks/use-wallet";
 import { useClickRef } from "@/contexts/click-context";
+import { CapabilityIcon } from "@/components/ui/capability-icon";
+import { cn } from "@/lib/utils";
 import type { TaskRecord } from "@/hooks/use-tasks";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -33,8 +45,8 @@ interface PrepareResult {
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 const PIPELINE_LABELS: Record<string, string> = {
-  signing:  "Signing on-chain",
-  creating: "Confirming task",
+  signing:  "Sign on-chain",
+  creating: "Confirm escrow",
   research: "Research",
   risk:     "Risk",
   coding:   "Coding",
@@ -44,42 +56,48 @@ const PIPELINE_LABELS: Record<string, string> = {
 };
 
 const OUTPUT_LABELS: Record<string, string> = {
-  research:    "Research",
+  research:     "Research",
   riskAnalysis: "Risk Analysis",
-  coding:      "Live App",
-  design:      "Design Preview",
-  audit:       "Audit",
-  report:      "Final Report",
+  coding:       "Live App",
+  design:       "Design Preview",
+  audit:        "Audit",
+  report:       "Final Report",
 };
 
 // ── Component props ───────────────────────────────────────────────────────────
 
 interface Props {
-  onTaskComplete?:    (task: TaskRecord) => void;
+  onTaskComplete?:     (task: TaskRecord) => void;
   initialDescription?: string;
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
-  const [description,  setDescription]  = useState(initialDescription ?? "");
-  const [prevInitial,  setPrevInitial]  = useState(initialDescription);
+  const [description, setDescription] = useState(initialDescription ?? "");
+  const [prevInitial, setPrevInitial] = useState(initialDescription);
 
   if (initialDescription && initialDescription !== prevInitial) {
     setPrevInitial(initialDescription);
     setDescription(initialDescription);
   }
-  const [capabilities, setCapabilities] = useState<string[]>(["research", "risk", "audit", "report"]);
-  const [autoMode,     setAutoMode]     = useState(true);
-  const [suggesting,   setSuggesting]   = useState(false);
-  const [step,         setStep]         = useState("idle");
-  const [result,       setResult]       = useState<TaskRecord | null>(null);
-  const [error,        setError]        = useState("");
-  const [expanded,     setExpanded]     = useState<string | null>("report");
-  const [enhancing,    setEnhancing]    = useState<string | null>(null);
-  const [feedback,     setFeedback]     = useState<Record<string, string>>({});
-  const [enhanced,     setEnhanced]     = useState<Record<string, string>>({});
-  const [prepareData,  setPrepareData]  = useState<PrepareResult | null>(null);
+
+  const [capabilities, setCapabilities] = useState<string[]>([
+    "research",
+    "risk",
+    "audit",
+    "report",
+  ]);
+  const [autoMode, setAutoMode] = useState(true);
+  const [suggesting, setSuggesting] = useState(false);
+  const [step, setStep] = useState("idle");
+  const [result, setResult] = useState<TaskRecord | null>(null);
+  const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState<string | null>("report");
+  const [enhancing, setEnhancing] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<Record<string, string>>({});
+  const [enhanced, setEnhanced] = useState<Record<string, string>>({});
+  const [prepareData, setPrepareData] = useState<PrepareResult | null>(null);
   const [taskDeployHash, setTaskDeployHash] = useState<string>("");
 
   const { connected, address, connect } = useWallet();
@@ -102,17 +120,26 @@ export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
       });
       const data = await res.json();
       if (data.capabilities) setCapabilities(data.capabilities);
-    } catch { /* non-fatal */ } finally { setSuggesting(false); }
+    } catch {
+      /* non-fatal */
+    } finally {
+      setSuggesting(false);
+    }
   }
 
   // ── Main flow ─────────────────────────────────────────────────────────────
 
   async function handleSubmit() {
     if (!description.trim() || busy) return;
-    if (!connected) { connect(); return; }
-    if (!clickRef) { setError("CSPR.click wallet not ready — please reconnect"); return; }
+    if (!connected) {
+      connect();
+      return;
+    }
+    if (!clickRef) {
+      setError("CSPR.click wallet not ready — please reconnect");
+      return;
+    }
 
-    // ── Step 0: auto-suggest capabilities ───────────────────────────────
     let activeCaps = capabilities;
     if (autoMode) {
       setSuggesting(true);
@@ -127,13 +154,20 @@ export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
           activeCaps = data.capabilities;
           setCapabilities(activeCaps);
         }
-      } catch { /* non-fatal, use default caps */ } finally { setSuggesting(false); }
+      } catch {
+        /* non-fatal, use default caps */
+      } finally {
+        setSuggesting(false);
+      }
     }
 
-    setResult(null); setError(""); setEnhanced({}); setPrepareData(null); setTaskDeployHash("");
+    setResult(null);
+    setError("");
+    setEnhanced({});
+    setPrepareData(null);
+    setTaskDeployHash("");
 
     try {
-      // ── Step 1: prepare — resolve agents + build unsigned deploy ───────
       setStep("signing");
       const prepareUrl = new URL(`${BACKEND_URL}/task/prepare`);
       prepareUrl.searchParams.set("capabilities", activeCaps.join(","));
@@ -151,21 +185,23 @@ export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
         throw new Error("Backend did not return an unsigned deploy — check server configuration");
       }
       if (prepare.agentsFound === 0) {
-        throw new Error("No agents are registered on-chain yet. Register an agent first, then create a task.");
+        throw new Error(
+          "No agents are registered on-chain yet. Register an agent first, then create a task.",
+        );
       }
 
-      // ── Step 2: CSPR.click — user signs create_task on-chain ──────────
       const signResult = await clickRef.sign(prepare.deployJSON, address);
-
       if (!signResult) throw new Error("No response from wallet — try again");
-      if (signResult.cancelled) throw new Error("Transaction cancelled in wallet");
+      if (signResult.cancelled) {
+        // Wallet rejection is not an error — return quietly to idle
+        setStep("idle");
+        return;
+      }
       if (signResult.error) throw new Error(signResult.error);
 
       const signedDeploy = signResult.deploy ?? signResult.transaction;
       if (!signedDeploy) throw new Error("Wallet returned no signed deploy");
 
-      // ── Step 3: submit signed TransactionV1 to dedicated /task/submit ──
-      // Server records task_count BEFORE submitting and returns the exact taskId.
       setStep("creating");
       const submitRes = await fetch(`${BACKEND_URL}/task/submit`, {
         method: "POST",
@@ -186,11 +222,10 @@ export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
       }
       setTaskDeployHash(deployHash);
 
-      // ── Step 4: execute — coordinator runs the agent pipeline ──────────
       const pKeys = ["signing", "creating", ...activeCaps];
       let si = 2;
       let ticker: ReturnType<typeof setInterval> | undefined;
-      let data: any;
+      let data: Omit<TaskRecord, "description" | "status" | "createdAt">;
 
       try {
         ticker = setInterval(() => {
@@ -204,10 +239,10 @@ export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            taskId:       String(taskId),
+            taskId: String(taskId),
             description,
             capabilities: activeCaps,
-            sessionId:    prepare.sessionId,
+            sessionId: prepare.sessionId,
           }),
           signal: AbortSignal.timeout(300_000),
         });
@@ -221,11 +256,15 @@ export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
         if (ticker) clearInterval(ticker);
       }
 
-      const record: TaskRecord = { ...data, description, status: "completed", createdAt: Date.now() };
+      const record: TaskRecord = {
+        ...data,
+        description,
+        status: "completed",
+        createdAt: Date.now(),
+      };
       setResult(record);
       setStep("done");
       onTaskComplete?.(record);
-
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
       setStep("error");
@@ -247,312 +286,468 @@ export function TaskCreator({ onTaskComplete, initialDescription }: Props) {
         signal: AbortSignal.timeout(120_000),
       });
       const data = await res.json();
-      if (data.enhanced) setEnhanced(prev => ({ ...prev, [key]: data.enhanced }));
+      if (data.enhanced) setEnhanced((prev) => ({ ...prev, [key]: data.enhanced }));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
-    } finally { setEnhancing(null); }
+    } finally {
+      setEnhancing(null);
+    }
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
-    <div className="glass-card p-4 sm:p-6 space-y-4 sm:space-y-5">
-
+    <section className="gn-panel overflow-hidden">
       {/* Header */}
-      <div className="flex items-center gap-3">
-        <div className="relative flex-shrink-0">
-          <div className="absolute inset-0 rounded-xl bg-gradient-to-br from-cyan-500 to-violet-600 blur-lg opacity-30" />
-          <div className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-violet-600 flex items-center justify-center shadow-lg">
-            <Sparkles className="w-4 h-4 text-white" />
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 border-b border-line">
+        <div className="flex items-center gap-2">
+          <Terminal className="w-4 h-4 text-accent-text" strokeWidth={1.6} aria-hidden="true" />
+          <h2 className="text-[13px] font-semibold text-ink-primary">Create On-Chain Task</h2>
         </div>
-        <div className="flex-1 min-w-0">
-          <h2 className="text-base font-bold text-white">Create Task</h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Your CSPR funds the task on-chain — agents execute and get paid automatically
-          </p>
+
+        <div
+          role="group"
+          aria-label="Agent selection mode"
+          className="inline-flex items-center p-0.5 rounded-control bg-canvas border border-line gap-0.5"
+        >
+          <button
+            type="button"
+            aria-pressed={autoMode}
+            onClick={() => setAutoMode(true)}
+            className={cn(
+              "px-2.5 py-1 rounded text-xs font-medium transition-colors duration-100",
+              autoMode
+                ? "bg-elevated text-ink-primary shadow-[inset_0_0_0_1px_var(--border-strong)]"
+                : "text-ink-secondary hover:text-ink-primary",
+            )}
+          >
+            Auto-select
+          </button>
+          <button
+            type="button"
+            aria-pressed={!autoMode}
+            onClick={() => setAutoMode(false)}
+            className={cn(
+              "px-2.5 py-1 rounded text-xs font-medium transition-colors duration-100",
+              !autoMode
+                ? "bg-elevated text-ink-primary shadow-[inset_0_0_0_1px_var(--border-strong)]"
+                : "text-ink-secondary hover:text-ink-primary",
+            )}
+          >
+            Manual
+          </button>
         </div>
-        <button onClick={() => setAutoMode(p => !p)}
-          className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all flex-shrink-0 ${autoMode
-            ? "border-cyan-500/30 bg-cyan-500/[0.08] text-cyan-400"
-            : "border-white/[0.08] bg-white/[0.03] text-slate-400 hover:text-white"
-          }`}>
-          {autoMode ? "⚡ Auto" : "✋ Manual"}
-        </button>
       </div>
 
-      {/* Capability selector */}
-      {(!autoMode || suggesting || step !== "idle") && (
-        <div>
-          <div className="flex items-center gap-2 mb-2">
-            <p className="text-xs text-slate-500 font-medium">
-              Agents{autoMode ? " (auto-selected)" : ""}
+      <div className="p-4 sm:p-5 space-y-4">
+        {/* Capability Selector */}
+        {(!autoMode || suggesting || step !== "idle") && (
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-medium text-ink-secondary">
+                Capabilities {autoMode ? "(auto-routed)" : "(select one or more)"}
+              </span>
+              {autoMode && description.trim() && step === "idle" && (
+                <button
+                  type="button"
+                  onClick={suggestAgents}
+                  disabled={suggesting}
+                  className="inline-flex items-center gap-1 text-xs text-accent-text hover:underline"
+                >
+                  {suggesting ? (
+                    <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Wand2 className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+                  )}
+                  Re-suggest
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {CAPABILITIES.map((cap) => {
+                const active = capabilities.includes(cap);
+                return (
+                  <button
+                    key={cap}
+                    type="button"
+                    disabled={busy || autoMode}
+                    onClick={() =>
+                      !autoMode &&
+                      setCapabilities((prev) =>
+                        active && prev.length > 1
+                          ? prev.filter((c) => c !== cap)
+                          : active
+                            ? prev
+                            : [...prev, cap],
+                      )
+                    }
+                    className={cn(
+                      "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-control border text-xs font-medium capitalize transition-colors duration-100 min-h-[34px]",
+                      active
+                        ? "bg-accent-subtle border-accent-border text-accent-text"
+                        : "bg-elevated border-line text-ink-secondary hover:border-line-strong hover:text-ink-primary",
+                      autoMode && "cursor-default",
+                    )}
+                  >
+                    <CapabilityIcon capability={cap} className="w-3.5 h-3.5" />
+                    {cap}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Budget Preview */}
+        {prepareData && step !== "error" && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 rounded-control bg-accent-subtle border border-accent-border text-xs">
+            <span className="inline-flex items-center gap-1.5 font-mono tabular-nums font-semibold text-accent-text">
+              <Wallet className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+              {prepareData.totalBudgetCspr} CSPR
+            </span>
+            <span className="text-ink-secondary">escrowed on-chain</span>
+            <span className="text-ink-muted hidden sm:inline">·</span>
+            <span className="text-ink-secondary font-mono tabular-nums">
+              {prepareData.agentsFound} agent{prepareData.agentsFound !== 1 ? "s" : ""} resolved
+            </span>
+            {prepareData.agentsMissing.length > 0 && (
+              <>
+                <span className="text-ink-muted hidden sm:inline">·</span>
+                <span className="text-status-warn">
+                  {prepareData.agentsMissing.join(", ")} unavailable
+                </span>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Prompt Input */}
+        <div className="space-y-2">
+          <label htmlFor="task-creator-desc" className="block text-xs font-medium text-ink-secondary">
+            Task Specification
+          </label>
+          <textarea
+            id="task-creator-desc"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleSubmit();
+            }}
+            placeholder="Describe what you want the specialist agents to research, audit, design, or build..."
+            rows={3}
+            disabled={busy}
+            className="gn-input resize-y min-h-[92px] leading-relaxed"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <p className="text-xs text-ink-muted">
+              {connected
+                ? "Flow: Resolve agents → Sign CSPR.click deploy → Settle x402 → Execute A2A (⌘+Enter)"
+                : "Connect CSPR.click wallet to escrow CSPR on Casper Testnet."}
             </p>
-            {autoMode && description.trim() && step === "idle" && (
-              <button onClick={suggestAgents} disabled={suggesting}
-                className="text-xs text-cyan-400 hover:underline flex items-center gap-1">
-                {suggesting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
-                Re-suggest
+
+            {!connected ? (
+              <button
+                type="button"
+                onClick={connect}
+                className="gn-btn gn-btn-primary"
+              >
+                <Wallet className="w-3.5 h-3.5" strokeWidth={1.7} aria-hidden="true" />
+                Connect Wallet to Run
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={!description.trim() || busy}
+                aria-busy={busy || suggesting || undefined}
+                className="gn-btn gn-btn-primary"
+              >
+                {busy || suggesting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    Executing...
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-3.5 h-3.5" strokeWidth={1.7} aria-hidden="true" />
+                    Sign &amp; Execute Task
+                  </>
+                )}
               </button>
             )}
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {CAPABILITIES.map(cap => {
-              const active = capabilities.includes(cap);
-              return (
-                <button key={cap} disabled={busy || autoMode}
-                  onClick={() => !autoMode && setCapabilities(prev =>
-                    active && prev.length > 1 ? prev.filter(c => c !== cap)
-                    : active ? prev : [...prev, cap]
-                  )}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all capitalize
-                    ${active
-                      ? "border-cyan-500/30 bg-cyan-500/[0.08] text-cyan-400"
-                      : "border-white/[0.08] bg-white/[0.03] text-slate-500 hover:text-white"
-                    } ${autoMode ? "cursor-default" : ""}`}>
-                  {cap}
-                </button>
-              );
-            })}
-          </div>
         </div>
-      )}
 
-      {/* Budget preview (shown after prepare succeeds) */}
-      {prepareData && step !== "error" && (
-        <div className="flex flex-wrap items-center gap-3 p-3 bg-cyan-500/[0.05] border border-cyan-500/20 rounded-xl text-xs">
-          <div className="flex items-center gap-1.5 text-cyan-400">
-            <Wallet className="w-3.5 h-3.5" />
-            <span className="font-semibold">{prepareData.totalBudgetCspr} CSPR</span>
-            <span className="text-slate-500">escrowed on-chain</span>
-          </div>
-          <span className="text-slate-600 hidden sm:inline">·</span>
-          <span className="text-slate-500">{prepareData.agentsFound} agent{prepareData.agentsFound !== 1 ? "s" : ""} resolved</span>
-          {prepareData.agentsMissing.length > 0 && (
-            <>
-              <span className="text-slate-600 hidden sm:inline">·</span>
-              <span className="text-amber-400">{prepareData.agentsMissing.join(", ")} unavailable</span>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Input */}
-      <div className="relative">
-        <textarea
-          value={description}
-          onChange={e => setDescription(e.target.value)}
-          onKeyDown={e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleSubmit(); }}
-          placeholder="Describe your task… agents auto-select (⌘+Enter to submit)"
-          className="w-full h-24 sm:h-28 input-base p-3 sm:p-4 pr-10 sm:pr-12 resize-none text-sm"
-          disabled={busy}
-        />
-        <button onClick={handleSubmit} disabled={!description.trim() || busy}
-          className="absolute bottom-2.5 right-2.5 sm:bottom-3 sm:right-3 btn-primary p-2 rounded-lg">
-          {busy || suggesting
-            ? <Loader2 className="w-4 h-4 animate-spin" />
-            : <Send className="w-4 h-4" />
-          }
-        </button>
-      </div>
-
-      {/* Wallet prompt */}
-      {!connected && (
-        <p className="text-xs text-slate-600 text-center">
-          <button onClick={connect} className="text-cyan-400 hover:underline">Connect wallet</button>
-          {" "}to fund tasks on-chain
-        </p>
-      )}
-
-      {/* Flow explanation (idle state) */}
-      {step === "idle" && connected && (
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-          <span className="text-slate-500">Flow:</span>
-          {["Resolve agents", "Sign on-chain", "Confirm", "Execute"].map((s, i, arr) => (
-            <span key={s} className="flex items-center gap-1.5">
-              <span>{s}</span>
-              {i < arr.length - 1 && <ArrowRight className="w-3 h-3 text-slate-700" />}
-            </span>
-          ))}
-        </div>
-      )}
-
-      {/* Pipeline progress */}
-      {busy && (
-        <div className="space-y-3">
-          <div className="flex gap-0.5">
-            {pipelineKeys.map((key, i) => {
-              const isActive = key === step;
-              const isDone   = i < stepIndex;
-              return (
-                <div key={key} className="flex-1 h-1 rounded-full overflow-hidden bg-white/[0.05]">
-                  <div className={`h-full rounded-full transition-all duration-700 ${
-                    isDone   ? "bg-emerald-400 w-full" :
-                    isActive ? "bg-cyan-400 animate-pulse w-full" : "w-0"
-                  }`} />
-                </div>
-              );
-            })}
-          </div>
-          <div className="flex flex-wrap gap-1 sm:gap-1.5">
-            {pipelineKeys.map((key, i) => {
-              const isActive = key === step;
-              const isDone   = i < stepIndex;
-              return (
-                <div key={key} className={`flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-3 py-1 sm:py-1.5 rounded-lg border text-[10px] sm:text-xs font-medium ${
-                  isActive ? "text-cyan-400 border-cyan-500/30 bg-cyan-500/[0.05]" :
-                  isDone   ? "text-emerald-400 border-emerald-500/20 bg-emerald-500/[0.03]" :
-                             "border-white/[0.08] bg-white/[0.02] text-slate-600"
-                }`}>
-                  {isActive ? <Loader2 className="w-3 h-3 animate-spin" /> : isDone ? <CheckCircle className="w-3 h-3" /> : null}
-                  {PIPELINE_LABELS[key] ?? key}
-                </div>
-              );
-            })}
-          </div>
-          {/* Show deploy hash as soon as it's available */}
-          {taskDeployHash && (
-            <a href={`${CASPER_EXPLORER}/deploy/${taskDeployHash}`}
-              target="_blank" rel="noreferrer"
-              className="flex items-center gap-1.5 text-xs text-cyan-400 hover:underline w-fit">
-              <ExternalLink className="w-3 h-3" /> View task deploy
-            </a>
-          )}
-        </div>
-      )}
-
-      {/* Error */}
-      {step === "error" && (
-        <div className="flex items-start gap-3 p-3 bg-red-500/[0.06] border border-red-500/20 rounded-xl">
-          <AlertCircle className="w-4 h-4 text-red-400 mt-0.5 flex-shrink-0" />
-          <div className="min-w-0">
-            <p className="text-sm text-red-400">{error}</p>
-            {taskDeployHash && (
-              <a href={`${CASPER_EXPLORER}/deploy/${taskDeployHash}`}
-                target="_blank" rel="noreferrer"
-                className="flex items-center gap-1 text-xs text-cyan-400 hover:underline mt-1 w-fit">
-                <ExternalLink className="w-3 h-3" /> View partial deploy
-              </a>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Results */}
-      {step === "done" && result && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5 text-emerald-400">
-              <CheckCircle className="w-4 h-4" />
-              <span className="text-sm font-medium">Task #{result.taskId} completed</span>
+        {/* Live Pipeline Progress */}
+        {busy && (
+          <div className="gn-panel-elevated p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-ink-primary">Live Execution Pipeline</span>
+              {taskDeployHash && (
+                <a
+                  href={`${CASPER_EXPLORER}/deploy/${taskDeployHash}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-mono text-accent-text hover:underline"
+                >
+                  View deploy
+                  <ExternalLink className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+                </a>
+              )}
             </div>
-            <span className="text-xs text-slate-500">{result.agentsHired.length} agents hired</span>
-            {result.onChain && (
-              <span className="text-xs text-cyan-400 bg-cyan-500/10 px-2 py-0.5 rounded-md">on-chain</span>
-            )}
-            {taskDeployHash && (
-              <a href={`${CASPER_EXPLORER}/deploy/${taskDeployHash}`}
-                target="_blank" rel="noreferrer"
-                className="flex items-center gap-1 text-xs text-slate-500 hover:text-cyan-400 transition-colors">
-                <ExternalLink className="w-3 h-3" /> Deploy
-              </a>
-            )}
-          </div>
 
-          {/* Failed capabilities — shown when agents were unavailable */}
-          {result.failedCapabilities && result.failedCapabilities.length > 0 && (
-            <div className="p-3 bg-amber-500/[0.06] border border-amber-500/20 rounded-xl space-y-1.5">
-              <p className="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
-                <AlertCircle className="w-3.5 h-3.5" />
-                {result.failedCapabilities.length} capabilit{result.failedCapabilities.length > 1 ? "ies" : "y"} unavailable
-              </p>
-              {result.failedCapabilities.map(f => (
-                <div key={f.capability} className="flex items-start gap-2 text-xs">
-                  <span className="text-amber-400/70 capitalize font-medium flex-shrink-0">{f.capability}</span>
-                  <span className="text-slate-500">{f.reason}</span>
-                </div>
-              ))}
-              <p className="text-[11px] text-slate-600 mt-1">
-                Register agents for these capabilities at <a href="/register" className="text-cyan-400 hover:underline">/register</a>
-              </p>
+            <div className="flex gap-1">
+              {pipelineKeys.map((key, i) => {
+                const isActive = key === step;
+                const isDone = i < stepIndex;
+                return (
+                  <div key={key} className="flex-1 h-[3px] rounded-full bg-line overflow-hidden">
+                    <div
+                      className={cn(
+                        "h-full rounded-full transition-[width,background-color] duration-300 ease-gn-out",
+                        isDone ? "w-full bg-status-ok" : isActive ? "w-full bg-accent" : "w-0",
+                      )}
+                    />
+                  </div>
+                );
+              })}
             </div>
-          )}
 
-          {(["research","riskAnalysis","coding","design","audit","report"] as const).map(key => {
-            const val = enhanced[key] ?? result[key];
-            if (!val) return null;
-            const isOpen = expanded === key;
-            return (
-              <div key={key} className="border border-white/[0.06] rounded-xl overflow-hidden">
-                <button onClick={() => setExpanded(isOpen ? null : key)}
-                  className="w-full flex items-center justify-between px-4 py-3 bg-white/[0.02] hover:bg-white/[0.04] transition-colors text-left">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium text-white">{OUTPUT_LABELS[key]}</span>
-                    {enhanced[key] && (
-                      <span className="text-[10px] text-cyan-400 bg-cyan-500/10 px-1.5 py-0.5 rounded-md">enhanced</span>
+            <div className="flex flex-wrap gap-1.5">
+              {pipelineKeys.map((key, i) => {
+                const isActive = key === step;
+                const isDone = i < stepIndex;
+                return (
+                  <span
+                    key={key}
+                    className={cn(
+                      "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-badge border text-xs font-medium",
+                      isDone
+                        ? "bg-[var(--status-ok-bg)] border-[var(--status-ok-bdr)] text-status-ok"
+                        : isActive
+                          ? "bg-accent-subtle border-accent-border text-accent-text"
+                          : "bg-surface border-line text-ink-muted",
                     )}
-                  </div>
-                  {isOpen ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
-                </button>
-                {isOpen && (
-                  <div className="border-t border-white/[0.05]">
-                    {(key === "design" || (key === "coding" && (val.includes("<!DOCTYPE") || val.includes("<html")))) ? (
-                      <div>
-                        <div className="flex items-center justify-between px-3 sm:px-4 py-2 bg-black/30 border-b border-white/5">
-                          <span className="text-[11px] sm:text-xs text-slate-400">
-                            {key === "coding" ? "Live app — fully interactive" : "Live design preview"}
-                          </span>
-                          <div className="flex items-center gap-2 sm:gap-3">
-                            <button onClick={() => {
-                              const b = new Blob([val], { type: "text/html" });
-                              const a = document.createElement("a");
-                              a.href = URL.createObjectURL(b);
-                              a.download = `${key}-output.html`;
-                              a.click();
-                            }} className="text-[11px] text-slate-400 hover:text-white transition-colors">
-                              Download
-                            </button>
-                            <button onClick={() => {
-                              const b = new Blob([val], { type: "text/html" });
-                              window.open(URL.createObjectURL(b), "_blank");
-                            }} className="text-[11px] text-cyan-400 hover:underline">
-                              Fullscreen
-                            </button>
-                          </div>
-                        </div>
-                        <iframe srcDoc={val}
-                          className="w-full border-0 h-[35vh] sm:h-[560px]"
-                          sandbox="allow-scripts allow-forms allow-popups"
-                          title={key} />
-                      </div>
-                    ) : (
-                      <div className={`px-3 sm:px-4 py-4 text-sm leading-relaxed max-h-[500px] overflow-y-auto ${
-                        key === "coding" || (key === "report" && val.includes("// === FILE:"))
-                          ? "font-mono text-emerald-300/80 bg-black/30 whitespace-pre text-xs"
-                          : "text-slate-300 whitespace-pre-wrap"
-                      }`}>{val}</div>
-                    )}
-                    <div className="px-3 sm:px-4 pb-3 pt-2 flex flex-col sm:flex-row gap-2 border-t border-white/5">
-                      <input
-                        value={feedback[key] ?? ""}
-                        onChange={e => setFeedback(prev => ({ ...prev, [key]: e.target.value }))}
-                        placeholder="Request improvements..."
-                        className="flex-1 input-base px-3 py-2 text-xs"
-                      />
-                      <button onClick={() => handleEnhance(key)}
-                        disabled={!feedback[key]?.trim() || enhancing === key}
-                        className="flex items-center justify-center gap-1.5 px-3 py-2 bg-cyan-500/[0.08] border border-cyan-500/25 text-cyan-400 rounded-lg text-xs font-medium hover:bg-cyan-500/[0.15] transition-colors disabled:opacity-30">
-                        {enhancing === key ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
-                        Enhance
-                      </button>
-                    </div>
-                  </div>
-                )}
+                  >
+                    {isActive ? (
+                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                    ) : isDone ? (
+                      <CheckCircle className="w-3 h-3" strokeWidth={1.7} aria-hidden="true" />
+                    ) : null}
+                    {PIPELINE_LABELS[key] ?? key}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Error */}
+        {step === "error" && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 p-3 rounded-control bg-[var(--status-err-bg)] border border-[var(--status-err-bdr)]"
+          >
+            <AlertCircle
+              className="w-4 h-4 text-status-err mt-0.5 flex-shrink-0"
+              strokeWidth={1.6}
+              aria-hidden="true"
+            />
+            <div className="min-w-0 space-y-1">
+              <p className="text-[13px] text-status-err">{error}</p>
+              {taskDeployHash && (
+                <a
+                  href={`${CASPER_EXPLORER}/deploy/${taskDeployHash}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-mono text-accent-text hover:underline"
+                >
+                  View partial deploy
+                  <ExternalLink className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Results */}
+        {step === "done" && result && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-control bg-[var(--status-ok-bg)] border border-[var(--status-ok-bdr)]">
+              <div className="flex flex-wrap items-center gap-2">
+                <CheckCircle className="w-4 h-4 text-status-ok" strokeWidth={1.7} aria-hidden="true" />
+                <span className="text-[13px] font-semibold text-status-ok">
+                  Task #{result.taskId} completed
+                </span>
+                <span className="text-xs text-ink-secondary font-mono tabular-nums">
+                  {result.agentsHired.length} agents hired
+                </span>
+                {result.onChain && <span className="gn-badge gn-badge-ok">on-chain</span>}
               </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
+              {taskDeployHash && (
+                <a
+                  href={`${CASPER_EXPLORER}/deploy/${taskDeployHash}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-mono text-status-ok hover:underline"
+                >
+                  Deploy
+                  <ExternalLink className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+                </a>
+              )}
+            </div>
+
+            {result.failedCapabilities && result.failedCapabilities.length > 0 && (
+              <div className="p-3 rounded-control bg-[var(--status-warn-bg)] border border-[var(--status-warn-bdr)] space-y-1.5">
+                <p className="text-xs font-semibold text-status-warn inline-flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                  {result.failedCapabilities.length} capabilit
+                  {result.failedCapabilities.length > 1 ? "ies" : "y"} unavailable
+                </p>
+                {result.failedCapabilities.map((f) => (
+                  <div key={f.capability} className="flex items-start gap-2 text-xs">
+                    <span className="text-status-warn capitalize font-medium flex-shrink-0">
+                      {f.capability}
+                    </span>
+                    <span className="text-ink-secondary">{f.reason}</span>
+                  </div>
+                ))}
+                <p className="text-xs text-ink-muted pt-1">
+                  Register missing capabilities on{" "}
+                  <Link href="/register" className="text-accent-text hover:underline">
+                    /register
+                  </Link>
+                  .
+                </p>
+              </div>
+            )}
+
+            {(["research", "riskAnalysis", "coding", "design", "audit", "report"] as const).map(
+              (key) => {
+                const val = enhanced[key] ?? result[key];
+                if (!val) return null;
+                const isOpen = expanded === key;
+                const isHtml =
+                  key === "design" ||
+                  (key === "coding" && (val.includes("<!DOCTYPE") || val.includes("<html")));
+
+                return (
+                  <div key={key} className="border border-line rounded-control overflow-hidden bg-surface">
+                    <button
+                      type="button"
+                      onClick={() => setExpanded(isOpen ? null : key)}
+                      aria-expanded={isOpen}
+                      className="w-full flex items-center justify-between px-3.5 py-2.5 bg-elevated hover:bg-hover text-left transition-colors duration-100"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13px] font-semibold text-ink-primary">
+                          {OUTPUT_LABELS[key]}
+                        </span>
+                        {enhanced[key] && <span className="gn-badge gn-badge-accent">enhanced</span>}
+                      </div>
+                      {isOpen ? (
+                        <ChevronUp className="w-4 h-4 text-ink-muted" strokeWidth={1.6} aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-ink-muted" strokeWidth={1.6} aria-hidden="true" />
+                      )}
+                    </button>
+
+                    {isOpen && (
+                      <div className="border-t border-line">
+                        {isHtml ? (
+                          <div>
+                            <div className="flex items-center justify-between px-3.5 py-2 bg-code border-b border-line">
+                              <span className="text-xs text-ink-secondary">
+                                {key === "coding"
+                                  ? "Live app — isolated preview"
+                                  : "Live design preview"}
+                              </span>
+                              <div className="flex items-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const b = new Blob([val], { type: "text/html" });
+                                    const a = document.createElement("a");
+                                    a.href = URL.createObjectURL(b);
+                                    a.download = `${key}-output.html`;
+                                    a.click();
+                                  }}
+                                  className="text-xs text-ink-secondary hover:text-ink-primary"
+                                >
+                                  Download
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const b = new Blob([val], { type: "text/html" });
+                                    window.open(URL.createObjectURL(b), "_blank");
+                                  }}
+                                  className="text-xs text-accent-text hover:underline"
+                                >
+                                  Fullscreen
+                                </button>
+                              </div>
+                            </div>
+                            <iframe
+                              srcDoc={val}
+                              className="w-full border-0 h-[36vh] sm:h-[520px] bg-code"
+                              sandbox="allow-scripts allow-forms allow-popups"
+                              title={key}
+                            />
+                          </div>
+                        ) : (
+                          <div
+                            className={cn(
+                              "px-4 py-3.5 max-h-[480px] overflow-y-auto leading-relaxed",
+                              key === "coding" || (key === "report" && val.includes("// === FILE:"))
+                                ? "font-mono text-xs text-ink-primary bg-code whitespace-pre"
+                                : "text-[13.5px] text-ink-secondary whitespace-pre-wrap",
+                            )}
+                          >
+                            {val}
+                          </div>
+                        )}
+
+                        <div className="px-3.5 py-3 flex flex-col sm:flex-row gap-2 border-t border-line bg-surface">
+                          <label htmlFor={`enhance-${key}`} className="sr-only">
+                            Request improvements for {OUTPUT_LABELS[key]}
+                          </label>
+                          <input
+                            id={`enhance-${key}`}
+                            type="text"
+                            value={feedback[key] ?? ""}
+                            onChange={(e) =>
+                              setFeedback((prev) => ({ ...prev, [key]: e.target.value }))
+                            }
+                            placeholder="Request a targeted revision from this agent..."
+                            className="gn-input flex-1 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleEnhance(key)}
+                            disabled={!feedback[key]?.trim() || enhancing === key}
+                            aria-busy={enhancing === key || undefined}
+                            className="gn-btn gn-btn-secondary text-xs"
+                          >
+                            {enhancing === key ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                            )}
+                            Enhance
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              },
+            )}
+          </div>
+        )}
+      </div>
+    </section>
   );
 }

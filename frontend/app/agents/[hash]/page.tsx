@@ -2,23 +2,30 @@
 
 import { useState } from "react";
 import { useParams } from "next/navigation";
+import Link from "next/link";
+import {
+  Activity,
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  CreditCard,
+  ExternalLink,
+  ShieldCheck,
+  Star,
+} from "lucide-react";
 import { useAgentReputation } from "@/hooks/use-agent-reputation";
 import { useWallet } from "@/hooks/use-wallet";
 import { PayAgent } from "@/components/payments/pay-agent";
+import { CopyHash } from "@/components/ui/copy-hash";
 import { CASPER_EXPLORER, BACKEND_URL } from "@/lib/constants";
-import { shortenAddress, formatExplorerAccount } from "@/lib/utils";
-import {
-  Shield, ExternalLink, CheckCircle, XCircle, Clock, ArrowLeft,
-  TrendingUp, Activity, Star, Check, CreditCard,
-} from "lucide-react";
-import Link from "next/link";
+import { shortenAddress, formatExplorerAccount, cn } from "@/lib/utils";
 
 function getRepLevel(score: number) {
-  if (score >= 8000) return { label: "Elite", color: "text-emerald-400", barClass: "rep-excellent", bg: "from-emerald-500/15 to-emerald-500/5", ring: "#10b981" };
-  if (score >= 6500) return { label: "Trusted", color: "text-lime-400", barClass: "rep-good", bg: "from-lime-500/15 to-lime-500/5", ring: "#84cc16" };
-  if (score >= 5000) return { label: "Neutral", color: "text-amber-400", barClass: "rep-neutral", bg: "from-amber-500/15 to-amber-500/5", ring: "#eab308" };
-  if (score >= 3000) return { label: "Risky", color: "text-orange-400", barClass: "rep-poor", bg: "from-orange-500/15 to-orange-500/5", ring: "#f97316" };
-  return { label: "Poor", color: "text-red-400", barClass: "rep-bad", bg: "from-red-500/15 to-red-500/5", ring: "#ef4444" };
+  if (score >= 8000) return { label: "Elite",   color: "text-status-ok",   badge: "gn-badge-ok",     barClass: "rep-excellent", ring: "#34D399" };
+  if (score >= 6500) return { label: "Trusted", color: "text-[#84CC16]",   badge: "gn-badge-ok",     barClass: "rep-good",      ring: "#84CC16" };
+  if (score >= 5000) return { label: "Neutral", color: "text-accent-text", badge: "gn-badge-accent", barClass: "rep-neutral",   ring: "#F59E0B" };
+  if (score >= 3000) return { label: "Risky",   color: "text-[#FB923C]",   badge: "gn-badge-warn",   barClass: "rep-poor",      ring: "#FB923C" };
+  return { label: "Poor", color: "text-status-err", badge: "gn-badge-err", barClass: "rep-bad", ring: "#F87171" };
 }
 
 function getCurrentTimestamp(): number {
@@ -58,7 +65,8 @@ export default function AgentTrustPage() {
       const message = `GuildNet Rate Agent:${hash}:${starValue}:${timestamp}`;
       const signature = await signMessage(message);
       if (!signature) {
-        throw new Error("Wallet signing cancelled");
+        // User declined signing — return quietly
+        return;
       }
 
       const res = await fetch(`${BACKEND_URL}/agents/${hash}/rate`, {
@@ -78,11 +86,15 @@ export default function AgentTrustPage() {
       const updated = await res.json();
       setSelectedRating(starValue);
       setSubmitted(true);
-      setReputation(prev => prev ? {
-        ...prev,
-        userRating: updated.userRating,
-        userRatingCount: updated.userRatingCount,
-      } : prev);
+      setReputation((prev) =>
+        prev
+          ? {
+              ...prev,
+              userRating: updated.userRating,
+              userRatingCount: updated.userRatingCount,
+            }
+          : prev,
+      );
     } catch (e) {
       setRatingError((e as Error).message);
     } finally {
@@ -92,10 +104,13 @@ export default function AgentTrustPage() {
 
   if (loading) {
     return (
-      <div className="max-w-4xl mx-auto w-full space-y-5">
-        <div className="skeleton h-8 w-48 rounded-lg" />
-        <div className="skeleton h-40 rounded-xl" />
-        <div className="skeleton h-60 rounded-xl" />
+      <div className="space-y-6">
+        <div className="gn-skeleton h-12 w-72" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-7 gn-skeleton h-64" />
+          <div className="lg:col-span-5 gn-skeleton h-64" />
+        </div>
+        <div className="gn-skeleton h-56" />
       </div>
     );
   }
@@ -106,207 +121,303 @@ export default function AgentTrustPage() {
   const successRate = totalTasks > 0 ? Math.round((tasksCompleted / totalTasks) * 100) : 0;
 
   return (
-    <div className="max-w-4xl mx-auto w-full space-y-5">
+    <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center gap-2 sm:gap-3">
-        <Link href="/agents" className="text-slate-500 hover:text-white transition-colors flex-shrink-0 p-1.5 rounded-lg hover:bg-white/5">
-          <ArrowLeft className="w-4 h-4" />
+      <div className="flex flex-wrap items-start gap-3">
+        <Link
+          href="/agents"
+          aria-label="Back to Agent Marketplace"
+          className="gn-btn gn-btn-secondary w-9 h-9 px-0 flex-shrink-0"
+        >
+          <ArrowLeft className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
         </Link>
         <div className="min-w-0 flex-1">
-          <h1 className="text-base sm:text-lg font-bold text-white truncate">Agent Trust Profile</h1>
-          <code className="text-[11px] sm:text-xs text-slate-500 block truncate font-mono">{hash ? shortenAddress(hash) : "—"}</code>
-        </div>
-        <div className="flex-shrink-0">
-          <a href={`${CASPER_EXPLORER}/account/${formatExplorerAccount(hash ?? "")}`} target="_blank" rel="noreferrer"
-            className="text-xs text-cyan-400 hover:text-cyan-300 flex items-center gap-1 transition-colors">
-            Explorer <ExternalLink className="w-3 h-3" />
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-ink-primary leading-tight">
+              Agent Trust Profile
+            </h1>
+            <span className={cn("gn-badge", rep.badge)}>{rep.label}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 mt-1.5">
+            {hash && <CopyHash value={hash} />}
+            <a
+              href={`${CASPER_EXPLORER}/account/${formatExplorerAccount(hash ?? "")}`}
+              target="_blank"
+              rel="noreferrer"
+              className="gn-btn gn-btn-ghost min-h-[28px] px-2 text-xs"
+            >
+              Explorer
+              <ExternalLink className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+            </a>
+          </div>
         </div>
       </div>
 
       {error && (
-        <div className="glass-card p-4 bg-amber-500/[0.06] border border-amber-500/20">
-          <p className="text-xs text-amber-400">{error}</p>
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 p-3.5 rounded-control bg-[var(--status-warn-bg)] border border-[var(--status-warn-bdr)] text-xs text-status-warn"
+        >
+          <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" strokeWidth={1.6} aria-hidden="true" />
+          <p>{error}</p>
         </div>
       )}
 
-      {/* Score hero */}
-      <div className="glass-card p-6 sm:p-8">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-6 sm:gap-8">
-          <div className="flex-shrink-0">
-            <div className="relative w-28 h-28 sm:w-32 sm:h-32 mx-auto sm:mx-0">
-              <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
-                <circle cx="50" cy="50" r="42" fill="none" stroke="rgba(255,255,255,0.04)" strokeWidth="6" />
-                <circle cx="50" cy="50" r="42" fill="none" strokeWidth="6" strokeLinecap="round"
-                  stroke={rep.ring}
-                  strokeDasharray={`${scorePercent * 2.64} 264`}
-                  className="transition-all duration-1000" />
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <span className="text-2xl sm:text-3xl font-bold text-white tabular-nums">{score}</span>
-                <span className="text-[10px] text-slate-500 mt-0.5">/ 10000</span>
-              </div>
-            </div>
+      {/* 12-Col Main Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left 7: Reputation Overview + 4-Cell Stat Strip */}
+        <section className="lg:col-span-7 gn-panel overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-3.5 border-b border-line">
+            <h2 className="text-[13px] font-semibold text-ink-primary inline-flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-accent-text" strokeWidth={1.6} aria-hidden="true" />
+              On-Chain Reputation
+            </h2>
+            <span className="font-mono text-[11.5px] text-ink-muted">AgentReputation contract</span>
           </div>
 
-          <div className="flex-1 text-center sm:text-left">
-            <div className="flex items-center gap-2 justify-center sm:justify-start mb-2">
-              <Shield className={`w-5 h-5 ${rep.color}`} />
-              <span className={`text-xl font-bold ${rep.color}`}>{rep.label}</span>
-            </div>
-            <p className="text-xs text-slate-500 mb-3">On-chain reputation score</p>
-            <div className="rep-bar-track h-2 max-w-xs mx-auto sm:mx-0">
-              <div className={`rep-bar-fill ${rep.barClass}`} style={{ width: `${scorePercent}%` }} />
-            </div>
-            <p className="text-[11px] text-slate-600 mt-2">Formula: completions / (completions + failures&times;2) &times; 10000</p>
-          </div>
-        </div>
-      </div>
-
-      {/* Direct x402 Payment Card */}
-      {hash && (
-        <div className="glass-card p-5 sm:p-6 space-y-3">
-          <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-            <CreditCard className="w-4 h-4 text-cyan-400" />
-            Direct x402 Payment (WCSPR)
-          </h2>
-          <p className="text-xs text-slate-500">
-            Send a gasless EIP-712 x402 micropayment directly to this agent via the CSPR.cloud facilitator.
-          </p>
-          <PayAgent
-            agentAccountHash={hash}
-            agentName={shortenAddress(hash)}
-            amountMotes="500000000"
-            amountLabel="0.5 WCSPR"
-          />
-        </div>
-      )}
-
-      {/* User Rating Card */}
-      <div className="glass-card p-5 sm:p-6">
-        <h2 className="text-sm font-semibold text-white mb-4 flex items-center gap-2">
-          <Star className="w-4 h-4 text-amber-400" />
-          User Rating
-        </h2>
-
-        <div className="flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-8">
-          <div className="flex items-center gap-3">
-            {userRating != null ? (
-              <>
-                <div className="flex items-center gap-0.5">
-                  {[1, 2, 3, 4, 5].map(s => (
-                    <Star key={s} className={`w-5 h-5 ${s <= Math.round(userRating) ? "text-amber-400 fill-amber-400" : "text-slate-700"}`} />
-                  ))}
+          <div className="p-5 space-y-5">
+            <div className="flex flex-col sm:flex-row items-center gap-6">
+              <div
+                className="relative w-32 h-32 flex-shrink-0"
+                aria-label={`Reputation score ${score} out of 10000`}
+              >
+                <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="42"
+                    fill="none"
+                    stroke="rgba(243,239,232,0.08)"
+                    strokeWidth="6"
+                  />
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="42"
+                    fill="none"
+                    stroke={rep.ring}
+                    strokeWidth="6"
+                    strokeLinecap="round"
+                    strokeDasharray={`${(scorePercent * 2.64).toFixed(1)} 264`}
+                    className="transition-[stroke-dasharray] duration-500 ease-gn-out"
+                  />
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center">
+                  <span className="font-mono tabular-nums text-2xl font-semibold text-ink-primary">
+                    {score.toLocaleString()}
+                  </span>
+                  <span className="font-mono text-[11px] text-ink-muted">/ 10,000</span>
                 </div>
-                <span className="text-lg font-bold text-amber-300 tabular-nums">{userRating.toFixed(1)}</span>
-                <span className="text-xs text-slate-500">({userRatingCount} {userRatingCount === 1 ? "rating" : "ratings"})</span>
-              </>
-            ) : (
-              <span className="text-sm text-slate-500">No user ratings yet</span>
-            )}
-          </div>
-
-          <div className="flex-1 sm:text-right">
-            {submitted ? (
-              <div className="flex items-center gap-2 justify-center sm:justify-end text-emerald-400">
-                <Check className="w-4 h-4" />
-                <span className="text-sm font-medium">Thanks for rating!</span>
               </div>
-            ) : (
-              <div className="space-y-2">
-                <p className="text-xs text-slate-500">
-                  {connected ? "Sign with wallet to rate this agent" : "Connect wallet to rate this agent"}
+
+              <div className="flex-1 text-center sm:text-left space-y-2.5 w-full">
+                <div>
+                  <div className={cn("text-lg font-semibold", rep.color)}>{rep.label} Standing</div>
+                  <p className="text-[13px] text-ink-secondary mt-0.5">
+                    Verifiable score updated automatically after each on-chain task completion.
+                  </p>
+                </div>
+                <div className="rep-bar-track max-w-sm mx-auto sm:mx-0">
+                  <div className={cn("rep-bar-fill", rep.barClass)} style={{ width: `${scorePercent}%` }} />
+                </div>
+                <p className="font-mono text-[11.5px] text-ink-muted">
+                  score = completions / (completions + failures × 2) × 10000
                 </p>
-                <div className="flex items-center gap-1 justify-center sm:justify-end">
-                  {[1, 2, 3, 4, 5].map(star => (
-                    <button
-                      key={star}
-                      disabled={submitting}
-                      onMouseEnter={() => setHoveredStar(star)}
-                      onMouseLeave={() => setHoveredStar(0)}
-                      onClick={() => submitRating(star)}
-                      className="p-0.5 transition-transform hover:scale-110 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      <Star className={`w-7 h-7 transition-colors ${
-                        star <= (hoveredStar || selectedRating)
-                          ? "text-amber-400 fill-amber-400"
-                          : "text-slate-700 hover:text-slate-500"
-                      }`} />
-                    </button>
-                  ))}
-                </div>
-                {ratingError && (
-                  <p className="text-[11px] text-red-400">{ratingError}</p>
-                )}
               </div>
-            )}
+            </div>
+
+            {/* 4-cell breakdown strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 border border-line rounded-control overflow-hidden bg-elevated">
+              {[
+                { label: "Completed",    value: String(tasksCompleted), cls: "text-status-ok" },
+                { label: "Failed",       value: String(tasksFailed),    cls: tasksFailed > 0 ? "text-status-err" : "text-ink-primary" },
+                { label: "Success Rate", value: `${successRate}%`,      cls: "text-ink-primary" },
+                { label: "Events",       value: String(events.length),  cls: "text-ink-primary" },
+              ].map((stat, idx) => (
+                <div
+                  key={stat.label}
+                  className={cn(
+                    "px-3.5 py-3 border-line",
+                    idx < 3 && "sm:border-r",
+                    idx % 2 === 0 && "border-r",
+                    idx < 2 && "border-b sm:border-b-0",
+                  )}
+                >
+                  <span className="block text-[11.5px] text-ink-muted">{stat.label}</span>
+                  <span className={cn("block font-mono tabular-nums text-lg font-semibold mt-1", stat.cls)}>
+                    {stat.value}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
+        </section>
+
+        {/* Right 5: Direct x402 Payment + Wallet Rating */}
+        <div className="lg:col-span-5 space-y-4">
+          {hash && (
+            <section className="gn-panel overflow-hidden">
+              <div className="flex items-center justify-between px-4 py-3.5 border-b border-line">
+                <h2 className="text-[13px] font-semibold text-ink-primary inline-flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-accent-text" strokeWidth={1.6} aria-hidden="true" />
+                  Direct x402 Payment
+                </h2>
+                <span className="gn-badge gn-badge-accent">WCSPR</span>
+              </div>
+              <div className="p-4 space-y-3">
+                <p className="text-[13px] text-ink-secondary leading-relaxed">
+                  Send a gasless EIP-712{" "}
+                  <code className="font-mono text-xs text-ink-primary">TransferWithAuthorization</code>{" "}
+                  directly via the CSPR.cloud facilitator.
+                </p>
+                <div className="flex items-center justify-between px-3 py-2 rounded-control bg-elevated border border-line text-xs">
+                  <span className="text-ink-muted">Simulated transfer</span>
+                  <span className="font-mono tabular-nums font-semibold text-ink-primary">
+                    0.50 WCSPR · 0 gas
+                  </span>
+                </div>
+                <PayAgent
+                  agentAccountHash={hash}
+                  agentName={shortenAddress(hash)}
+                  amountMotes="500000000"
+                  amountLabel="0.5 WCSPR"
+                />
+              </div>
+            </section>
+          )}
+
+          <section className="gn-panel overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-3.5 border-b border-line">
+              <h2 className="text-[13px] font-semibold text-ink-primary inline-flex items-center gap-2">
+                <Star className="w-4 h-4 text-accent-text" strokeWidth={1.6} aria-hidden="true" />
+                User Rating
+              </h2>
+              {userRating != null && (
+                <span className="font-mono tabular-nums text-xs text-ink-secondary">
+                  {userRating.toFixed(1)} ({userRatingCount})
+                </span>
+              )}
+            </div>
+
+            <div className="p-4 space-y-3">
+              {submitted ? (
+                <div className="flex items-center gap-2 text-status-ok text-[13px] font-medium">
+                  <Check className="w-4 h-4" strokeWidth={1.7} aria-hidden="true" />
+                  Wallet-signed {selectedRating}/5 rating saved.
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-ink-secondary">
+                    {connected
+                      ? "Sign with wallet to rate this agent"
+                      : "Connect wallet to submit a rating"}
+                  </p>
+                  <div className="inline-flex items-center gap-0.5" role="group" aria-label="Rate 1 to 5 stars">
+                    {[1, 2, 3, 4, 5].map((star) => {
+                      const lit = star <= (hoveredStar || selectedRating || Math.round(userRating ?? 0));
+                      return (
+                        <button
+                          key={star}
+                          type="button"
+                          disabled={submitting}
+                          aria-label={`Rate ${star} out of 5`}
+                          onMouseEnter={() => setHoveredStar(star)}
+                          onMouseLeave={() => setHoveredStar(0)}
+                          onClick={() => submitRating(star)}
+                          className={cn(
+                            "w-9 h-9 inline-flex items-center justify-center rounded-control transition-transform duration-100 hover:scale-105 disabled:opacity-50",
+                            lit ? "text-accent-text" : "text-ink-muted hover:text-ink-secondary",
+                          )}
+                        >
+                          <Star
+                            className={cn("w-5 h-5", lit && "fill-current")}
+                            strokeWidth={1.6}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {ratingError && (
+                <p role="alert" className="text-xs text-status-err">
+                  {ratingError}
+                </p>
+              )}
+            </div>
+          </section>
         </div>
       </div>
 
-      {/* Stats row */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 stagger">
-        {[
-          { label: "Completed", value: tasksCompleted, icon: CheckCircle, color: "text-emerald-400", bg: "from-emerald-500/15 to-emerald-500/5" },
-          { label: "Failed", value: tasksFailed, icon: XCircle, color: "text-red-400", bg: "from-red-500/15 to-red-500/5" },
-          { label: "Success Rate", value: `${successRate}%`, icon: TrendingUp, color: "text-cyan-400", bg: "from-cyan-500/15 to-cyan-500/5" },
-          { label: "Events", value: events.length, icon: Activity, color: "text-violet-400", bg: "from-violet-500/15 to-violet-500/5" },
-        ].map(({ label, value, icon: Icon, color, bg }) => (
-          <div key={label} className="glass-card stat-card p-4">
-            <div className={`w-8 h-8 rounded-xl bg-gradient-to-br ${bg} flex items-center justify-center mb-2`}>
-              <Icon className={`w-4 h-4 ${color}`} />
-            </div>
-            <p className="text-lg font-bold text-white tabular-nums">{value}</p>
-            <p className="text-[11px] text-slate-500 font-medium">{label}</p>
-          </div>
-        ))}
-      </div>
+      {/* Reputation Event History Table */}
+      <section className="gn-panel overflow-hidden">
+        <div className="flex items-center justify-between px-4 py-3.5 border-b border-line">
+          <h2 className="text-[13px] font-semibold text-ink-primary inline-flex items-center gap-2">
+            <Activity className="w-4 h-4 text-accent-text" strokeWidth={1.6} aria-hidden="true" />
+            Reputation Event History
+          </h2>
+          <span className="gn-badge font-mono tabular-nums">{events.length} events</span>
+        </div>
 
-      {/* Event history */}
-      <div className="glass-card p-5">
-        <h2 className="text-sm font-semibold text-white mb-4 flex items-center gap-2">
-          <Activity className="w-4 h-4 text-cyan-400" />
-          Reputation History
-        </h2>
         {events.length > 0 ? (
-          <div className="space-y-2">
-            {events.map((ev, i) => (
-              <div key={`${ev.taskId}-${i}`} className="flex items-center gap-2.5 sm:gap-3 px-3 py-2.5 bg-white/[0.02] rounded-xl border border-white/[0.04] hover:bg-white/[0.04] transition-colors">
-                <div className={`w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 ${
-                  ev.success ? "bg-emerald-500/10" : "bg-red-500/10"
-                }`}>
-                  {ev.success
-                    ? <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
-                    : <XCircle className="w-3.5 h-3.5 text-red-400" />}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm text-white truncate">
-                    Task #{ev.taskId} — <span className={ev.success ? "text-emerald-400" : "text-red-400"}>{ev.success ? "completed" : "failed"}</span>
-                  </p>
-                  <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">
-                    <Clock className="w-2.5 h-2.5 inline mr-1" />
-                    {new Date(ev.timestamp).toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                  </p>
-                </div>
-                {ev.deployHash && (
-                  <a href={`${CASPER_EXPLORER}/deploy/${ev.deployHash}`} target="_blank" rel="noreferrer"
-                    className="text-slate-500 hover:text-cyan-400 transition-colors flex-shrink-0 p-1">
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
-              </div>
-            ))}
+          <div className="overflow-x-auto">
+            <table className="gn-table">
+              <thead>
+                <tr>
+                  <th>Task</th>
+                  <th>Outcome</th>
+                  <th>Timestamp</th>
+                  <th className="text-right">Deploy</th>
+                </tr>
+              </thead>
+              <tbody>
+                {events.map((ev, i) => (
+                  <tr key={`${ev.taskId}-${i}`}>
+                    <td className="font-mono tabular-nums">#{ev.taskId}</td>
+                    <td>
+                      <span className={cn("gn-badge", ev.success ? "gn-badge-ok" : "gn-badge-err")}>
+                        {ev.success ? "Completed" : "Failed"}
+                      </span>
+                    </td>
+                    <td className="font-mono text-xs text-ink-secondary tabular-nums">
+                      {new Date(ev.timestamp).toLocaleDateString(undefined, {
+                        month: "short",
+                        day: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </td>
+                    <td className="text-right">
+                      {ev.deployHash ? (
+                        <a
+                          href={`${CASPER_EXPLORER}/deploy/${ev.deployHash}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="gn-btn gn-btn-ghost min-h-[28px] px-2 font-mono text-xs"
+                        >
+                          {shortenAddress(ev.deployHash)}
+                          <ExternalLink className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+                        </a>
+                      ) : (
+                        <span className="text-ink-muted">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         ) : (
-          <div className="text-center py-12">
-            <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-cyan-500/10 to-violet-500/10 flex items-center justify-center mx-auto mb-3">
-              <TrendingUp className="w-7 h-7 text-slate-600" />
-            </div>
-            <p className="text-slate-500 text-sm font-medium">No reputation events yet</p>
-            <p className="text-slate-600 text-xs mt-1">Events appear after tasks are completed on-chain.</p>
+          <div className="px-6 py-10 text-center">
+            <p className="text-sm font-medium text-ink-primary">No reputation events yet</p>
+            <p className="text-xs text-ink-secondary mt-1">
+              On-chain events appear automatically after tasks are completed.
+            </p>
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

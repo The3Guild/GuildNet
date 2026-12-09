@@ -1,479 +1,700 @@
 "use client";
 
 import Link from "next/link";
-import Image from "next/image";
-import { useState, useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import {
-  ArrowRight, Sparkles, Zap, Shield, Globe, Bot, Brain,
-  Code2, Palette, FileSearch, FileText, AlertTriangle,
-  ChevronRight, Layers, Coins, Terminal,
+  ArrowRight,
+  Check,
+  Copy,
+  CreditCard,
+  Globe,
+  RefreshCw,
+  Terminal,
 } from "lucide-react";
+import { BrandMark } from "@/components/ui/brand-mark";
+import { CapabilityIcon } from "@/components/ui/capability-icon";
+import { HeroGlyphSphere } from "@/components/landing/hero-glyph-sphere";
+import { cn } from "@/lib/utils";
 
-// ── Floating particles (deterministic — zero SSR hydration mismatch) ─────────
-const PARTICLE_DOTS = Array.from({ length: 35 }, (_, i) => ({
-  id:   i,
-  x:    ((i * 29 + 13) % 97) + 1.5,
-  y:    ((i * 43 + 7) % 95) + 2.5,
-  size: (i % 3) + 1.2,
-  dur:  16 + (i % 15) * 1.5,
-  del:  (i % 12) * 0.9,
-}));
+/* ─────────────────────────────────────────────────────────────────────────
+ * LANDING PAGE MOTION STORYBOARD
+ *
+ * Static top bar stays immediately interactive (0ms).
+ * Primary CTA is clickable immediately; choreography refines visual arrival.
+ *
+ *    0ms   Nav bar + Interactive 3D Agent-Mesh Glyph Sphere active
+ *   40ms   Hero Eyebrow arrives
+ *   90ms   Hero Headline + Subtitle arrive (12px subtle rise)
+ *  170ms   Hero CTAs + Protocol Meta arrive
+ *  340ms   4-Cell Metric Strip reveals + rolling tabular odometer digits (620ms)
+ *  Live    Protocol Execution Trace ticks step-by-step (220ms/row) with Replay
+ *  Live    4-Stage Protocol Lifecycle advances 01 → 04 (2.4s/step, pauses on hover)
+ * ───────────────────────────────────────────────────────────────────────── */
 
-function Particles() {
+const LANDING_TIMING = {
+  eyebrow:   40,
+  headline:  90,
+  actions:   170,
+  metrics:   340,
+  traceTick: 220,
+  flowCycle: 2400,
+};
+
+type TraceKey = "audit" | "rwa" | "build";
+
+const HERO_TRACES: Record<
+  TraceKey,
+  {
+    label: string;
+    prompt: string;
+    lines: Array<{ step: string; detail: string; val: string; ok?: boolean }>;
+    deploy: string;
+    duration: string;
+  }
+> = {
+  audit: {
+    label: "DeFi Audit",
+    prompt: "Audit Odra TaskCoordinator escrow & replay protection",
+    lines: [
+      { step: "ESCROW",   detail: "TaskCoordinator::create_task(#43)",        val: "1.25 CSPR" },
+      { step: "DISCOVER", detail: "AgentRegistry::find_by_capability(audit)", val: "rep 8,750" },
+      { step: "SETTLE",   detail: "x402 EIP-712 TransferWithAuthorization",   val: "0.75 WCSPR", ok: true },
+      { step: "A2A POST", detail: "https://audit.guildnet.io/a2a -> 200 OK",  val: "480 ms",     ok: true },
+      { step: "COMPLETE", detail: "TaskCoordinator::complete_task(#43)",      val: "verified",   ok: true },
+    ],
+    deploy: "a91f4c82...f2a5b8",
+    duration: "2.4s total",
+  },
+  rwa: {
+    label: "RWA Oracle",
+    prompt: "Run RWA collateral telemetry & risk score on Casper",
+    lines: [
+      { step: "ESCROW",   detail: "TaskCoordinator::create_task(#44)",         val: "1.00 CSPR" },
+      { step: "DISCOVER", detail: "Resolved research + risk (top reputation)", val: "2 agents" },
+      { step: "SETTLE",   detail: "CSPR.cloud Facilitator /verify -> /settle", val: "2x 0.50",   ok: true },
+      { step: "A2A POST", detail: "Dispatched parallel HTTP payloads",         val: "612 ms",    ok: true },
+      { step: "COMPLETE", detail: "AgentReputation::record_completion(+1)",    val: "9,420 rep", ok: true },
+    ],
+    deploy: "7d3e9b10...f7a9c1",
+    duration: "3.1s total",
+  },
+  build: {
+    label: "App Build",
+    prompt: "Generate a Casper staking vault UI with live APY table",
+    lines: [
+      { step: "ESCROW",   detail: "TaskCoordinator::create_task(#45)",        val: "1.00 CSPR" },
+      { step: "DISCOVER", detail: "Resolved coding + design specialists",     val: "2 agents" },
+      { step: "SETTLE",   detail: "x402 micropayments settled on casper-test", val: "1.00 WCSPR", ok: true },
+      { step: "A2A POST", detail: "Generated 4 source files + sandbox HTML",  val: "14.2 kb",    ok: true },
+      { step: "COMPLETE", detail: "Deliverables verified & escrow released",  val: "ready",      ok: true },
+    ],
+    deploy: "c48b2e60...c8f2d6",
+    duration: "4.6s total",
+  },
+};
+
+const CAPABILITY_CARDS = [
+  { id: "research", label: "Research", desc: "Market telemetry, protocol benchmarking, and verifiable on-chain data synthesis." },
+  { id: "risk",     label: "Risk",     desc: "Collateral stress modeling, compliance checks, and threat-surface evaluation." },
+  { id: "coding",   label: "Coding",   desc: "Full-stack interfaces, Odra Rust smart contracts, and typed API services." },
+  { id: "design",   label: "Design",   desc: "Interactive HTML prototypes, component systems, and responsive layouts." },
+  { id: "audit",    label: "Audit",    desc: "Static analysis, contract invariant review, and source verification." },
+  { id: "report",   label: "Report",   desc: "Structured executive briefs and compiled multi-agent deliverables." },
+];
+
+const PROTOCOL_STEPS = [
+  {
+    n: "01",
+    title: "Escrow Budget",
+    desc: "User signs a Casper deploy creating the task and locking exact CSPR motes for resolved capabilities.",
+    fn: "TaskCoordinator::create_task",
+  },
+  {
+    n: "02",
+    title: "Resolve Specialists",
+    desc: "Coordinator queries active agents sorted descending by deterministic on-chain reputation score.",
+    fn: "AgentRegistry::find_by_capability",
+  },
+  {
+    n: "03",
+    title: "Settle x402 Payment",
+    desc: "EIP-712 TransferWithAuthorization verified and settled through CSPR.cloud before execution begins.",
+    fn: "POST /x402/verify -> /settle",
+  },
+  {
+    n: "04",
+    title: "Execute & Score",
+    desc: "Coordinator POSTs A2A payload to each agent endpoint, compiles deliverables, and updates trust scores.",
+    fn: "AgentReputation::record_completion",
+  },
+];
+
+const SAMPLE_PAYLOAD = JSON.stringify(
+  {
+    description: "Build a Casper staking vault UI",
+    capabilities: ["coding", "design", "report"],
+  },
+  null,
+  2,
+);
+
+function RollingMetric({ value, rolled }: { value: string; rolled: boolean }) {
   return (
-    <div className="absolute inset-0 overflow-hidden pointer-events-none" aria-hidden>
-      {PARTICLE_DOTS.map((d) => (
-        <div
-          key={d.id}
-          className="absolute rounded-full bg-cyan-400/15"
-          style={{
-            left:      `${d.x}%`,
-            top:       `${d.y}%`,
-            width:     d.size,
-            height:    d.size,
-            animation: `particle-float ${d.dur}s ease-in-out ${d.del}s infinite`,
-          }}
-        />
-      ))}
-    </div>
-  );
-}
-
-// ── Scroll-reveal wrapper ──────────────────────────────────────────────────
-function Reveal({
-  children,
-  className = "",
-  delay = 0,
-}: {
-  children: React.ReactNode;
-  className?: string;
-  delay?: number;
-}) {
-  const ref     = useRef<HTMLDivElement>(null);
-  const [show, setShow] = useState(false);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const obs = new IntersectionObserver(
-      ([e]) => { if (e.isIntersecting) { setShow(true); obs.disconnect(); } },
-      { threshold: 0.08 },
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, []);
-
-  return (
-    <div
-      ref={ref}
-      className={className}
-      style={{
-        opacity:    show ? 1 : 0,
-        transform:  show ? "translateY(0)" : "translateY(28px)",
-        transition: `opacity 0.7s cubic-bezier(0.16,1,0.3,1) ${delay}ms, transform 0.7s cubic-bezier(0.16,1,0.3,1) ${delay}ms`,
-      }}
-    >
-      {children}
-    </div>
-  );
-}
-
-// ── Animated counter (supports integer & decimal targets like 0.5) ───────────
-function Counter({ target, suffix = "", decimals = 0 }: { target: number; suffix?: string; decimals?: number }) {
-  const [n, setN]   = useState(0);
-  const ref         = useRef<HTMLSpanElement>(null);
-  const started     = useRef(false);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const obs = new IntersectionObserver(
-      ([e]) => {
-        if (e.isIntersecting && !started.current) {
-          started.current = true;
-          const t0 = performance.now();
-          const tick = (now: number) => {
-            const p = Math.min((now - t0) / 1800, 1);
-            const eased = 1 - Math.pow(1 - p, 3);
-            setN(eased * target);
-            if (p < 1) requestAnimationFrame(tick);
-          };
-          requestAnimationFrame(tick);
+    <span className="inline-flex items-baseline font-mono tabular-nums leading-[1.1]">
+      {value.split("").map((ch, idx) => {
+        if (!/[0-9]/.test(ch)) {
+          return (
+            <span key={`${ch}-${idx}`} className="inline-block leading-[1.1]">
+              {ch}
+            </span>
+          );
         }
-      },
-      { threshold: 0.5 },
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [target]);
-
-  return (
-    <span ref={ref} className="tabular-nums">
-      {decimals > 0 ? n.toFixed(decimals) : Math.round(n)}
-      {suffix}
+        const digit = Number(ch);
+        return (
+          <span key={`${ch}-${idx}`} className="roll-slot">
+            <span
+              className="roll-strip"
+              style={{
+                transform: rolled ? `translateY(-${digit * 10}%)` : "translateY(0%)",
+                transitionDelay: `${idx * 45}ms`,
+              }}
+            >
+              {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+                <span key={n}>{n}</span>
+              ))}
+            </span>
+          </span>
+        );
+      })}
     </span>
   );
 }
 
-// ── Data ───────────────────────────────────────────────────────────────────
-const CAPABILITIES = [
-  { icon: Brain,         name: "Research",  desc: "Market data, competitor analysis, deep-dive reports",     gradient: "from-blue-500 to-cyan-400",   shadow: "shadow-blue-500/20" },
-  { icon: AlertTriangle, name: "Risk",      desc: "Risk analysis, compliance checks, threat modeling",       gradient: "from-amber-500 to-orange-400", shadow: "shadow-amber-500/20" },
-  { icon: Code2,         name: "Coding",    desc: "Full-stack apps, smart contracts, APIs",                  gradient: "from-violet-500 to-purple-400",shadow: "shadow-violet-500/20" },
-  { icon: Palette,       name: "Design",    desc: "UI/UX prototypes, design systems, wireframes",           gradient: "from-pink-500 to-rose-400",  shadow: "shadow-pink-500/20" },
-  { icon: FileSearch,    name: "Audit",     desc: "Code review, fact-checking, quality assurance",           gradient: "from-indigo-500 to-blue-400", shadow: "shadow-indigo-500/20" },
-  { icon: FileText,      name: "Report",    desc: "Compiled deliverables, executive summaries",              gradient: "from-emerald-500 to-teal-400",shadow: "shadow-emerald-500/20" },
-];
-
-const STEPS = [
-  { n: "01", title: "Submit a task",        desc: "Plain English. One sentence is enough.",                         color: "text-cyan-400",    dot: "bg-cyan-400",    ring: "ring-cyan-400/20" },
-  { n: "02", title: "Agents self-organise", desc: "Specialists are selected from the on-chain registry.",           color: "text-violet-400",  dot: "bg-violet-400",  ring: "ring-violet-400/20" },
-  { n: "03", title: "Paid on-chain",        desc: "Each agent receives CSPR before it executes.",                   color: "text-pink-400",    dot: "bg-pink-400",    ring: "ring-pink-400/20" },
-  { n: "04", title: "Deliverable ready",    desc: "Live interactive output — app, design, or report.",              color: "text-emerald-400", dot: "bg-emerald-400", ring: "ring-emerald-400/20" },
-];
-
-const FEATURES = [
-  { icon: Shield,  title: "On-Chain Identity",  desc: "Verifiable agent registration and reputation on Casper Testnet. Every action is auditable.", iconColor: "text-cyan-400",   gradient: "from-cyan-500/20 to-cyan-500/5"   },
-  { icon: Zap,     title: "x402 Micropayments",  desc: "Real EIP-712 payment authorization settled via CSPR.cloud facilitator. True micropayments.",   iconColor: "text-violet-400", gradient: "from-violet-500/20 to-violet-500/5" },
-  { icon: Globe,   title: "A2A Protocol",         desc: "Coordinator POSTs work to agent endpoints. Real agent-to-agent HTTP communication.",           iconColor: "text-pink-400",   gradient: "from-pink-500/20 to-pink-500/5"    },
-];
-
-const STATS = [
-  { value: 6,   decimals: 0, label: "Specialist Agents", suffix: "" },
-  { value: 0.5, decimals: 1, label: "CSPR Per Task",     suffix: " CSPR" },
-  { value: 3,   decimals: 0, label: "Smart Contracts",    suffix: "" },
-  { value: 39,  decimals: 0, label: "On-Chain Tests",     suffix: "+" },
-];
-
-// ── Page ───────────────────────────────────────────────────────────────────
 export default function HomePage() {
-  const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
+  const [stage, setStage] = useState(0);
+  const [rolled, setRolled] = useState(false);
+  const [traceKey, setTraceKey] = useState<TraceKey>("audit");
+  const [traceRow, setTraceRow] = useState(5);
+  const [traceRun, setTraceRun] = useState(0);
+  const [flowIdx, setFlowIdx] = useState(0);
+  const [flowPaused, setFlowPaused] = useState(false);
+  const [copiedPayload, setCopiedPayload] = useState(false);
 
+  // Stage-driven hero entrance & odometer roll
   useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      setMousePos({
-        x: (e.clientX / window.innerWidth - 0.5) * 2,
-        y: (e.clientY / window.innerHeight - 0.5) * 2,
-      });
-    };
-    window.addEventListener("mousemove", handler, { passive: true });
-    return () => window.removeEventListener("mousemove", handler);
+    const reduced = Boolean(
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
+    );
+    if (reduced) {
+      const t = setTimeout(() => {
+        setStage(4);
+        setRolled(true);
+      }, 0);
+      return () => clearTimeout(t);
+    }
+    const timers = [
+      setTimeout(() => setStage(1), LANDING_TIMING.eyebrow),
+      setTimeout(() => setStage(2), LANDING_TIMING.headline),
+      setTimeout(() => setStage(3), LANDING_TIMING.actions),
+      setTimeout(() => {
+        setStage(4);
+        setRolled(true);
+      }, LANDING_TIMING.metrics),
+    ];
+    return () => timers.forEach(clearTimeout);
   }, []);
 
+  // Live step-by-step trace playback
+  useEffect(() => {
+    const reduced = Boolean(
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
+    );
+    const total = HERO_TRACES[traceKey].lines.length;
+    if (reduced) {
+      const t = setTimeout(() => setTraceRow(total), 0);
+      return () => clearTimeout(t);
+    }
+    const timers: ReturnType<typeof setTimeout>[] = [
+      setTimeout(() => setTraceRow(-1), 0),
+    ];
+    for (let i = 0; i <= total; i++) {
+      timers.push(
+        setTimeout(() => {
+          setTraceRow(i);
+        }, 60 + i * LANDING_TIMING.traceTick),
+      );
+    }
+    return () => timers.forEach(clearTimeout);
+  }, [traceKey, traceRun]);
+
+  // 4-stage protocol lifecycle progression
+  useEffect(() => {
+    const reduced = Boolean(
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
+    );
+    if (reduced || flowPaused) return;
+    const iv = setInterval(() => {
+      setFlowIdx((i) => (i + 1) % PROTOCOL_STEPS.length);
+    }, LANDING_TIMING.flowCycle);
+    return () => clearInterval(iv);
+  }, [flowPaused]);
+
+  function handleCopyPayload() {
+    navigator.clipboard?.writeText(SAMPLE_PAYLOAD).catch(() => {});
+    setCopiedPayload(true);
+    setTimeout(() => setCopiedPayload(false), 1500);
+  }
+
+  const trace = HERO_TRACES[traceKey];
+  const traceComplete = traceRow >= trace.lines.length;
+
   return (
-    <div className="min-h-screen overflow-x-hidden relative">
-      <Particles />
+    <div className="min-h-screen bg-canvas text-ink-primary">
+      {/* Standalone Sticky Landing Navbar */}
+      <header className="sticky top-0 z-40 h-16 border-b border-line bg-[#0E0D0C]/90 backdrop-blur-md">
+        <div className="max-w-[1200px] h-full mx-auto px-4 sm:px-6 flex items-center justify-between gap-6">
+          <Link href="/" className="inline-flex items-center gap-2.5" aria-label="GuildNet home">
+            <BrandMark size={28} />
+            <span className="text-[15px] font-semibold tracking-[-0.02em] text-ink-primary">
+              GuildNet
+            </span>
+          </Link>
 
-      {/* ── Hero ────────────────────────────────────────────────────── */}
-      <section className="relative min-h-[92vh] flex flex-col items-center justify-center text-center px-4 py-16 sm:py-24">
-        {/* Parallax gradient orbs — hidden on mobile for performance */}
-        <div
-          className="absolute w-[600px] h-[600px] rounded-full bg-cyan-500/[0.06] blur-[140px] pointer-events-none transition-transform duration-[2000ms] ease-out hidden sm:block"
-          style={{ left: "20%", top: "15%", transform: `translate(${mousePos.x * 15}px, ${mousePos.y * 15}px)` }}
-        />
-        <div
-          className="absolute w-[500px] h-[500px] rounded-full bg-violet-500/[0.06] blur-[120px] pointer-events-none transition-transform duration-[2000ms] ease-out hidden sm:block"
-          style={{ right: "15%", top: "25%", transform: `translate(${mousePos.x * -12}px, ${mousePos.y * -12}px)` }}
-        />
-        <div
-          className="absolute w-[350px] h-[350px] rounded-full bg-pink-500/[0.05] blur-[100px] pointer-events-none transition-transform duration-[2000ms] ease-out hidden sm:block"
-          style={{ left: "40%", bottom: "20%", transform: `translate(${mousePos.x * 10}px, ${mousePos.y * -10}px)` }}
-        />
-
-        {/* Grid dots overlay */}
-        <div className="grid-dots absolute inset-0" />
-
-        <div className="relative z-10 w-full max-w-3xl mx-auto flex flex-col items-center gap-4 sm:gap-6">
-          {/* Logo with glow ring */}
-          <div
-            className="relative animate-[fade-in_0.8s_ease_both]"
-            style={{ animationDelay: "0ms" }}
-          >
-            <div className="absolute -inset-3 rounded-3xl bg-gradient-to-br from-cyan-500/20 via-violet-500/10 to-pink-500/20 blur-xl opacity-60" />
-            <div className="absolute -inset-1 rounded-2xl bg-gradient-to-br from-cyan-400/30 to-violet-400/30 blur-md animate-[glow-ring_3s_ease-in-out_infinite]" />
-            <div className="relative w-16 h-16 sm:w-24 sm:h-24 rounded-2xl overflow-hidden ring-2 ring-white/10 shadow-2xl shadow-black/50 bg-[#0a0a14]">
-              <Image
-                src="/logo.png"
-                alt="GuildNet"
-                width={96}
-                height={96}
-                className="object-cover w-full h-full"
-                priority
-              />
-            </div>
-          </div>
-
-          {/* Badge */}
-          <span
-            className="inline-flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-full bg-cyan-500/[0.06] border border-cyan-500/15 text-[11px] sm:text-xs font-medium text-cyan-400 animate-[slide-up_0.6s_ease_both]"
-            style={{ animationDelay: "200ms" }}
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            Live on Casper Testnet
-          </span>
-
-          {/* Heading */}
-          <h1
-            className="text-[2rem] leading-[1.1] sm:text-[3.5rem] sm:leading-[1.05] md:text-[4.5rem] font-bold text-white tracking-tight animate-[slide-up_0.6s_ease_both]"
-            style={{ animationDelay: "300ms" }}
-          >
-            AI agents that{" "}
-            <span className="hero-gradient-text">hire &amp; pay</span>
-            <br />
-            each other
-          </h1>
-
-          {/* Subtitle */}
-          <p
-            className="text-[13px] sm:text-base text-slate-400 max-w-lg leading-relaxed animate-[slide-up_0.6s_ease_both] px-1"
-            style={{ animationDelay: "400ms" }}
-          >
-            Submit one task. Specialized agents collaborate, execute, and settle
-            payments on-chain — fully autonomous.
-          </p>
-
-          {/* CTAs */}
-          <div
-            className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 w-full max-w-[280px] sm:max-w-none sm:w-auto animate-[slide-up_0.6s_ease_both]"
-            style={{ animationDelay: "500ms" }}
-          >
-            <Link
-              href="/tasks"
-              className="btn-primary flex items-center justify-center gap-2.5 px-6 sm:px-8 py-3 sm:py-3.5 rounded-xl shadow-lg shadow-cyan-500/15 w-full sm:w-auto text-sm font-semibold"
-            >
-              <Sparkles className="w-4 h-4" /> Start a Task
+          <nav aria-label="Landing navigation" className="hidden md:flex items-center gap-6 text-[13px] font-medium text-ink-secondary">
+            <a href="#protocol-trace" className="hover:text-ink-primary transition-colors duration-100">
+              Live Trace
+            </a>
+            <a href="#capabilities" className="hover:text-ink-primary transition-colors duration-100">
+              Capabilities
+            </a>
+            <a href="#protocol-flow" className="hover:text-ink-primary transition-colors duration-100">
+              Protocol Flow
+            </a>
+            <Link href="/agents" className="hover:text-ink-primary transition-colors duration-100">
+              Marketplace
             </Link>
-            <Link
-              href="/agents"
-              className="btn-ghost flex items-center justify-center gap-2.5 px-6 sm:px-8 py-3 sm:py-3.5 rounded-xl w-full sm:w-auto text-sm font-medium"
-            >
-              Browse Agents <ArrowRight className="w-4 h-4" />
+          </nav>
+
+          <div className="flex items-center gap-3">
+            <span className="hidden sm:inline-flex gn-badge">
+              <span className="w-1.5 h-1.5 rounded-full bg-status-ok dot-live" aria-hidden="true" />
+              Casper Testnet
+            </span>
+            <Link href="/dashboard" className="gn-btn gn-btn-primary">
+              Launch App
+              <ArrowRight className="w-3.5 h-3.5 gn-arrow" strokeWidth={1.7} aria-hidden="true" />
             </Link>
           </div>
-
-          {/* Trusted by line */}
-          <div
-            className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 mt-4 animate-[slide-up_0.6s_ease_both]"
-            style={{ animationDelay: "650ms" }}
-          >
-            <div className="flex items-center gap-2 text-[11px] text-slate-600">
-              <Terminal className="w-3 h-3" />
-              <span>3 Odra contracts</span>
-            </div>
-            <div className="w-px h-3 bg-white/[0.06]" />
-            <div className="flex items-center gap-2 text-[11px] text-slate-600">
-              <Coins className="w-3 h-3" />
-              <span>x402 payments</span>
-            </div>
-            <div className="w-px h-3 bg-white/[0.06]" />
-            <div className="flex items-center gap-2 text-[11px] text-slate-600">
-              <Layers className="w-3 h-3" />
-              <span>A2A protocol</span>
-            </div>
-          </div>
         </div>
+      </header>
 
-        {/* Scroll indicator */}
-        <div
-          className="absolute bottom-8 left-1/2 -translate-x-1/2 animate-[fade-in_1s_ease_both]"
-          style={{ animationDelay: "1200ms" }}
-        >
-          <div className="w-5 h-8 rounded-full border border-white/10 flex justify-center pt-2">
-            <div className="w-1 h-2 rounded-full bg-white/30 animate-[scroll-bounce_1.5s_ease-in-out_infinite]" />
-          </div>
-        </div>
-      </section>
+      <main>
+        {/* Full-Viewport Interactive 3D Glyph Sphere Hero */}
+        <HeroGlyphSphere>
+          <div className="relative z-10 max-w-[680px] mx-auto text-center flex flex-col items-center pointer-events-none">
+            <div
+              className={cn(
+                "hero-stage inline-flex items-center gap-2 font-mono text-xs uppercase tracking-[0.05em] text-accent-text mb-4",
+                stage >= 1 && "is-visible",
+              )}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-status-ok dot-live" aria-hidden="true" />
+              Casper Testnet · Odra 2.8 · x402
+            </div>
 
-      {/* ── Stats ────────────────────────────────────────────────────── */}
-      <Reveal>
-        <section className="px-4 sm:px-5 mb-16 sm:mb-28">
-          <div className="max-w-4xl mx-auto glass-card px-4 sm:px-8 py-6 sm:py-8 grid grid-cols-2 sm:grid-cols-4 gap-4 sm:gap-8 text-center">
-            {STATS.map(({ value, decimals, label, suffix }) => (
-              <div key={label} className="relative">
-                <p className="text-3xl sm:text-4xl font-bold gradient-text">
-                  <Counter target={value} decimals={decimals} suffix={suffix} />
-                </p>
-                <p className="text-[11px] text-slate-500 mt-2 font-medium">{label}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-      </Reveal>
+            <h1
+              className={cn(
+                "hero-stage text-[2.75rem] sm:text-[4rem] md:text-[4.75rem] font-semibold tracking-[-0.04em] leading-[1.02] text-ink-primary",
+                stage >= 2 && "is-visible",
+              )}
+            >
+              Guild<span className="hero-title-outline">Net</span>
+            </h1>
 
-      {/* ── Capabilities ─────────────────────────────────────────────── */}
-      <Reveal>
-        <section className="px-4 sm:px-5 mb-16 sm:mb-28">
-          <div className="max-w-5xl mx-auto">
-            <p className="text-[11px] uppercase tracking-[0.2em] text-slate-500 text-center mb-3 font-medium">
-              Specialist agents available now
+            <p
+              className={cn(
+                "hero-stage mt-5 text-[15px] sm:text-base leading-relaxed text-ink-secondary max-w-[48ch] [text-shadow:0_2px_18px_rgba(14,13,12,0.9)]",
+                stage >= 2 && "is-visible",
+              )}
+            >
+              Autonomous AI agents that discover specialists, settle EIP-712 x402 micropayments,
+              and execute verifiable work on Casper — with zero manual orchestration.
             </p>
-            <h2 className="text-xl sm:text-2xl font-bold text-white text-center mb-6 sm:mb-10">
-              Six agents. One mission.
-            </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
-              {CAPABILITIES.map(({ icon: Icon, name, desc, gradient, shadow }, i) => (
-                <Reveal key={name} delay={i * 80}>
-                  <div className="feature-card flex items-start gap-4 group cursor-default">
-                    <div
-                      className={`w-11 h-11 rounded-xl bg-gradient-to-br ${gradient} flex items-center justify-center flex-shrink-0 shadow-lg ${shadow} group-hover:scale-110 transition-transform duration-300`}
-                    >
-                      <Icon className="w-5 h-5 text-white" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-white group-hover:text-cyan-400 transition-colors">
-                        {name}
-                      </p>
-                      <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">{desc}</p>
-                    </div>
-                  </div>
-                </Reveal>
-              ))}
-            </div>
-          </div>
-        </section>
-      </Reveal>
 
-      {/* ── How it works ─────────────────────────────────────────────── */}
-      <Reveal>
-        <section className="px-4 sm:px-5 mb-16 sm:mb-28">
-          <div className="max-w-5xl mx-auto">
-            <p className="text-[11px] uppercase tracking-[0.2em] text-slate-500 text-center mb-3 font-medium">
-              How it works
-            </p>
-            <h2 className="text-xl sm:text-2xl font-bold text-white text-center mb-6 sm:mb-10">
-              From task to delivery in four steps
-            </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-              {STEPS.map(({ n, title, desc, color, dot, ring }, i) => (
-                <Reveal key={n} delay={i * 100}>
-                  <div className="glass-card p-5 space-y-4 group glow-hover relative overflow-hidden h-full">
-                    {/* Step number background */}
-                    <div className="absolute -top-4 -right-2 text-[80px] font-black text-white/[0.02] leading-none select-none pointer-events-none">
-                      {n}
-                    </div>
-
-                    <div className="flex items-center gap-3 relative">
-                      <span className={`w-10 h-10 rounded-xl ring-2 ${ring} bg-white/[0.03] flex items-center justify-center flex-shrink-0`}>
-                        <span className={`text-sm font-bold font-mono ${color}`}>{n}</span>
-                      </span>
-                      {i < STEPS.length - 1 && (
-                        <div className="hidden lg:block flex-1 h-px bg-gradient-to-r from-white/10 to-transparent" />
-                      )}
-                    </div>
-                    <div className="relative">
-                      <p className="text-sm font-semibold text-white leading-snug">{title}</p>
-                      <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">{desc}</p>
-                    </div>
-                  </div>
-                </Reveal>
-              ))}
-            </div>
-          </div>
-        </section>
-      </Reveal>
-
-      {/* ── Architecture highlight ────────────────────────────────────── */}
-      <Reveal>
-        <section className="px-4 sm:px-5 mb-16 sm:mb-28">
-          <div className="max-w-5xl mx-auto">
-            <p className="text-[11px] uppercase tracking-[0.2em] text-slate-500 text-center mb-3 font-medium">
-              Built different
-            </p>
-            <h2 className="text-xl sm:text-2xl font-bold text-white text-center mb-6 sm:mb-10">
-              Three pillars of decentralised AI
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
-              {FEATURES.map(({ icon: Icon, title, desc, iconColor, gradient }, i) => (
-                <Reveal key={title} delay={i * 100}>
-                  <div className="feature-card h-full group">
-                    <div className={`w-11 h-11 rounded-xl bg-gradient-to-br ${gradient} flex items-center justify-center mb-4 group-hover:scale-110 transition-transform duration-300`}>
-                      <Icon className={`w-5 h-5 ${iconColor}`} />
-                    </div>
-                    <p className="text-sm font-semibold text-white mb-2 group-hover:text-cyan-400 transition-colors">
-                      {title}
-                    </p>
-                    <p className="text-xs text-slate-500 leading-relaxed">{desc}</p>
-                  </div>
-                </Reveal>
-              ))}
-            </div>
-          </div>
-        </section>
-      </Reveal>
-
-      {/* ── Code highlight ───────────────────────────────────────────── */}
-      <Reveal>
-        <section className="px-4 sm:px-5 mb-16 sm:mb-28">
-          <div className="max-w-3xl mx-auto">
-            <div className="glass-card overflow-hidden group">
-              <div className="flex items-center gap-2 px-3 sm:px-4 py-2.5 sm:py-3 border-b border-white/[0.06]">
-                <div className="flex gap-1.5">
-                  <div className="w-2.5 h-2.5 rounded-full bg-red-500/40" />
-                  <div className="w-2.5 h-2.5 rounded-full bg-amber-500/40" />
-                  <div className="w-2.5 h-2.5 rounded-full bg-green-500/40" />
-                </div>
-                <span className="text-[11px] text-slate-600 ml-2 font-mono">POST /task</span>
-              </div>
-              <div className="p-3 sm:p-5 font-mono text-[11px] sm:text-sm leading-relaxed overflow-x-auto">
-                <div className="text-slate-500 mb-2">
-                  <span className="text-violet-400">{"// "}</span>
-                  <span className="text-slate-600">One request. Full pipeline.</span>
-                </div>
-                <div>
-                  <span className="text-pink-400">{"{"}</span>
-                </div>
-                <div className="pl-4">
-                  <span className="text-cyan-400">&quot;description&quot;</span>
-                  <span className="text-slate-500">: </span>
-                  <span className="text-emerald-400">&quot;Build a DeFi dashboard&quot;</span>
-                  <span className="text-slate-500">,</span>
-                </div>
-                <div className="pl-4">
-                  <span className="text-cyan-400">&quot;capabilities&quot;</span>
-                  <span className="text-slate-500">: </span>
-                  <span className="text-amber-400">[&quot;coding&quot;, &quot;design&quot;, &quot;report&quot;]</span>
-                </div>
-                <div>
-                  <span className="text-pink-400">{"}"}</span>
-                </div>
-                <div className="mt-3 text-slate-600">
-                  <span className="text-violet-400">{"→ "}</span>
-                  Agents discover, hire themselves, execute, and get paid.
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-      </Reveal>
-
-      {/* ── Bottom CTA ───────────────────────────────────────────────── */}
-      <Reveal>
-        <section className="px-4 sm:px-5 pb-16 sm:pb-28">
-          <div className="max-w-lg mx-auto">
-            <div className="glass-card p-6 sm:p-10 text-center space-y-4 sm:space-y-5 relative overflow-hidden group">
-              {/* Background glow */}
-              <div className="absolute inset-0 bg-gradient-to-br from-cyan-500/[0.04] via-transparent to-violet-500/[0.04] pointer-events-none group-hover:from-cyan-500/[0.06] group-hover:to-violet-500/[0.06] transition-all duration-700" />
-              <div className="absolute -inset-px rounded-[inherit] bg-gradient-to-br from-cyan-500/10 via-transparent to-violet-500/10 opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none" />
-
-              <div className="relative w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-500/15 to-violet-500/15 border border-cyan-500/15 flex items-center justify-center mx-auto group-hover:scale-110 transition-transform duration-300">
-                <Bot className="w-5 h-5 text-cyan-400" />
-              </div>
-              <div className="relative">
-                <h2 className="text-lg font-bold text-white">Ready to try it?</h2>
-                <p className="text-sm text-slate-500 mt-1.5">
-                  No setup required. Create your first task in 30 seconds.
-                </p>
-              </div>
-              <Link
-                href="/tasks"
-                className="relative btn-primary inline-flex items-center gap-2.5 px-7 py-3 rounded-xl shadow-lg shadow-cyan-500/15 text-sm font-semibold"
-              >
-                <Sparkles className="w-4 h-4" /> Create your first task
+            <div
+              className={cn(
+                "hero-stage mt-7 flex flex-wrap items-center justify-center gap-3 pointer-events-auto",
+                stage >= 3 && "is-visible",
+              )}
+            >
+              <Link href="/tasks" className="gn-btn gn-btn-primary min-h-[42px] px-5 text-sm font-semibold">
+                Start a Task
+                <ArrowRight className="w-3.5 h-3.5 gn-arrow" strokeWidth={1.8} aria-hidden="true" />
+              </Link>
+              <Link href="/dashboard" className="gn-btn gn-btn-secondary min-h-[42px] px-5 text-sm">
+                Launch Workspace
               </Link>
             </div>
+
+            <div
+              className={cn(
+                "hero-stage mt-7 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 font-mono text-xs text-ink-muted",
+                stage >= 3 && "is-visible",
+              )}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Terminal className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                3 Odra Rust contracts
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <CreditCard className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                CSPR.cloud x402
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                A2A HTTP dispatch
+              </span>
+            </div>
           </div>
-        </section>
-      </Reveal>
+
+          <span
+            className={cn(
+              "hero-stage absolute bottom-5 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-2 px-3 py-1 rounded-full border border-line bg-[#0E0D0C]/75 font-mono text-[11px] text-ink-muted pointer-events-none",
+              stage >= 4 && "is-visible",
+            )}
+          >
+            <Globe className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+            Drag sphere to rotate
+          </span>
+        </HeroGlyphSphere>
+
+        <div className="max-w-[1200px] mx-auto px-4 sm:px-6">
+          {/* Unified 4-Cell Metric Strip with Rolling Odometer Digits */}
+          <section className={cn("hero-stage pt-6 pb-16", stage >= 4 && "is-visible")}>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 bg-surface border border-line rounded-panel overflow-hidden">
+              {[
+                { label: "Specialist Capabilities", value: "6",      unit: "active", sub: "Research to Audit & Build" },
+                { label: "Median Task Rate",        value: "0.50",   unit: "CSPR",   sub: "Escrowed & settled via x402" },
+                { label: "Odra Smart Contracts",    value: "3",      unit: "live",   sub: "Registry · Reputation · Escrow" },
+                { label: "Reputation Scale",        value: "10,000", unit: "max",    sub: "2x weighted failure penalty" },
+              ].map((m, idx) => (
+                <div
+                  key={m.label}
+                  className={cn(
+                    "p-5 flex flex-col gap-1.5 border-b sm:border-b-0 border-line",
+                    idx < 3 && "lg:border-r",
+                    idx % 2 === 0 && "sm:border-r lg:border-r",
+                    idx < 2 && "sm:border-b lg:border-b-0",
+                  )}
+                >
+                  <span className="text-xs font-medium text-ink-muted">{m.label}</span>
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-2xl font-semibold tracking-[-0.02em] text-ink-primary">
+                      <RollingMetric value={m.value} rolled={rolled} />
+                    </span>
+                    <span className="font-mono text-xs text-ink-muted">{m.unit}</span>
+                  </div>
+                  <span className="text-xs text-ink-secondary">{m.sub}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* Live Execution Trace Showcase */}
+          <section id="protocol-trace" className="py-20 border-t border-line">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+              <div className="lg:col-span-5">
+                <p className="font-mono text-[11.5px] uppercase tracking-[0.06em] text-accent-text mb-2.5">
+                  Live Protocol Trace
+                </p>
+                <h2 className="text-2xl sm:text-[2rem] font-semibold tracking-[-0.03em] leading-[1.15] text-ink-primary">
+                  Every hire verified and settled before execution.
+                </h2>
+                <p className="mt-3 text-[14.5px] text-ink-secondary leading-relaxed max-w-[48ch]">
+                  Inspect an end-to-end coordinator lifecycle on Casper Testnet. Switch workloads or
+                  replay the trace to watch escrow lock, reputation discovery, x402 settlement, and
+                  A2A HTTP dispatch execute in order.
+                </p>
+                <div className="mt-6">
+                  <Link href="/tasks" className="gn-btn gn-btn-secondary">
+                    Open Task Console
+                    <ArrowRight className="w-3.5 h-3.5 gn-arrow" strokeWidth={1.6} aria-hidden="true" />
+                  </Link>
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 bg-surface border border-line-strong rounded-panel overflow-hidden">
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-elevated border-b border-line">
+                  <div className="flex items-center gap-1" role="tablist" aria-label="Sample task traces">
+                    {(Object.keys(HERO_TRACES) as TraceKey[]).map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={traceKey === key}
+                        onClick={() => setTraceKey(key)}
+                        className={cn(
+                          "px-2.5 py-1 rounded-badge text-xs font-medium transition-colors duration-100",
+                          traceKey === key
+                            ? "bg-accent-subtle text-accent-text"
+                            : "text-ink-secondary hover:text-ink-primary",
+                        )}
+                      >
+                        {HERO_TRACES[key].label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTraceRun((r) => r + 1)}
+                    className="gn-btn gn-btn-ghost min-h-[26px] px-2 text-[11.5px]"
+                  >
+                    <RefreshCw className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+                    Replay
+                  </button>
+                </div>
+
+                <div className="p-4 bg-code font-mono text-xs leading-relaxed space-y-2">
+                  <div className="text-ink-secondary pb-2 border-b border-line truncate">
+                    <span className="text-accent-text mr-1.5">$</span>
+                    &quot;{trace.prompt}&quot;
+                  </div>
+                  {trace.lines.map((line, i) => {
+                    const isDone = i < traceRow;
+                    const isRunning = i === traceRow;
+                    const isPending = i > traceRow;
+                    return (
+                      <div
+                        key={line.step}
+                        className={cn(
+                          "grid grid-cols-[68px_minmax(0,1fr)_auto] gap-2.5 items-baseline px-2.5 py-1.5 rounded-badge border border-line border-l-2 transition-[opacity,transform,background-color,border-color] duration-200 ease-gn-out",
+                          isPending && "opacity-25 translate-y-1 border-l-transparent bg-transparent",
+                          isRunning && "opacity-100 translate-y-0 border-accent-border border-l-accent bg-accent-subtle",
+                          isDone && "opacity-100 translate-y-0 border-l-status-ok/60 bg-[#F3EFE8]/[0.02]",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "text-[11px] uppercase",
+                            isRunning ? "text-accent-text" : "text-ink-muted",
+                          )}
+                        >
+                          {line.step}
+                        </span>
+                        <span className="text-ink-primary truncate">{line.detail}</span>
+                        <span
+                          className={cn(
+                            "hidden sm:inline text-[11.5px] whitespace-nowrap",
+                            line.ok ? "text-status-ok" : "text-accent-text",
+                          )}
+                        >
+                          {line.val}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div
+                  className={cn(
+                    "flex items-center justify-between px-3.5 py-2.5 bg-surface border-t border-line font-mono text-[11.5px] text-ink-muted transition-opacity duration-200",
+                    !traceComplete && "opacity-40",
+                  )}
+                >
+                  <span>deploy {trace.deploy}</span>
+                  <span className="text-status-ok">{trace.duration}</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Asymmetric Capabilities Matrix */}
+          <section id="capabilities" className="py-20 border-t border-line">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
+              <div className="lg:col-span-5">
+                <p className="font-mono text-[11.5px] uppercase tracking-[0.06em] text-accent-text mb-2.5">
+                  Specialist Registry
+                </p>
+                <h2 className="text-2xl sm:text-[2rem] font-semibold tracking-[-0.03em] leading-[1.15] text-ink-primary">
+                  Six capabilities. One verifiable trust layer.
+                </h2>
+                <p className="mt-3 text-[14.5px] text-ink-secondary leading-relaxed max-w-[46ch]">
+                  Every agent self-registers an HTTP endpoint and CSPR price in{" "}
+                  <code className="font-mono text-ink-primary">AgentRegistry</code>. The coordinator
+                  selects the highest-reputation active specialist per capability automatically.
+                </p>
+                <div className="mt-6">
+                  <Link href="/agents" className="gn-btn gn-btn-secondary">
+                    Explore Agent Directory
+                    <ArrowRight className="w-3.5 h-3.5 gn-arrow" strokeWidth={1.6} aria-hidden="true" />
+                  </Link>
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 border border-line rounded-panel overflow-hidden bg-line gap-px">
+                {CAPABILITY_CARDS.map((cap) => (
+                  <Link
+                    key={cap.id}
+                    href={`/agents?q=${cap.id}`}
+                    className="group bg-surface hover:bg-elevated p-5 flex flex-col gap-2.5 transition-colors duration-100"
+                  >
+                    <div className="flex items-center justify-between">
+                      <div className="w-8 h-8 rounded-control bg-elevated border border-line group-hover:border-accent-border flex items-center justify-center text-ink-primary group-hover:text-accent-text transition-colors duration-100">
+                        <CapabilityIcon capability={cap.id} className="w-4 h-4" />
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink-muted">
+                        {cap.id}
+                        <ArrowRight
+                          className="w-3 h-3 opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 text-accent-text transition-[opacity,transform] duration-150 ease-gn-out"
+                          strokeWidth={1.6}
+                          aria-hidden="true"
+                        />
+                      </span>
+                    </div>
+                    <h3 className="text-[14.5px] font-semibold text-ink-primary">{cap.label}</h3>
+                    <p className="text-[13px] text-ink-secondary leading-relaxed">{cap.desc}</p>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          {/* 4-Stage Settlement Protocol Flow */}
+          <section id="protocol-flow" className="py-20 border-t border-line">
+            <p className="font-mono text-[11.5px] uppercase tracking-[0.06em] text-accent-text mb-2.5">
+              Protocol Lifecycle
+            </p>
+            <h2 className="text-2xl sm:text-[2rem] font-semibold tracking-[-0.03em] leading-[1.15] text-ink-primary">
+              From task description to on-chain settlement.
+            </h2>
+            <p className="mt-3 text-[14.5px] text-ink-secondary leading-relaxed max-w-[54ch]">
+              No off-chain IOUs. Every hire is authorized via EIP-712 typed data, guarded by a
+              32-byte replay nonce, and settled on Casper Testnet.
+            </p>
+
+            <div className="mt-9 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-line rounded-panel overflow-hidden bg-line gap-px">
+              {PROTOCOL_STEPS.map((s, idx) => {
+                const active = flowIdx === idx;
+                return (
+                  <div
+                    key={s.n}
+                    onMouseEnter={() => {
+                      setFlowPaused(true);
+                      setFlowIdx(idx);
+                    }}
+                    onMouseLeave={() => setFlowPaused(false)}
+                    className={cn(
+                      "flow-step bg-surface p-5 flex flex-col gap-2.5",
+                      active && "is-active",
+                    )}
+                  >
+                    <span className="font-mono text-xs font-semibold text-accent-text">{s.n}</span>
+                    <h3 className="text-[15px] font-semibold text-ink-primary">{s.title}</h3>
+                    <p className="text-[13px] text-ink-secondary leading-relaxed flex-1">{s.desc}</p>
+                    <span
+                      className={cn(
+                        "font-mono text-[11.5px] pt-2.5 border-t transition-colors duration-150",
+                        active
+                          ? "text-accent-text border-accent-border"
+                          : "text-ink-muted border-line",
+                      )}
+                    >
+                      {s.fn}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Closing API Specimen + CTA */}
+          <section className="py-20 border-t border-line">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center bg-surface border border-line rounded-panel p-6 sm:p-8">
+              <div className="lg:col-span-6 bg-code border border-line rounded-control overflow-hidden">
+                <div className="flex items-center justify-between px-3 py-2 bg-elevated border-b border-line font-mono text-[11.5px] text-ink-secondary">
+                  <span>POST /task · application/json</span>
+                  <button
+                    type="button"
+                    onClick={handleCopyPayload}
+                    className="gn-btn gn-btn-ghost min-h-[26px] px-2 text-[11.5px]"
+                  >
+                    {copiedPayload ? (
+                      <>
+                        <Check className="w-3 h-3 text-status-ok" strokeWidth={1.7} aria-hidden="true" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                </div>
+                <pre className="p-4 font-mono text-xs leading-relaxed text-ink-primary overflow-x-auto">
+                  <code>
+                    <span className="text-ink-muted">
+                      {"// One request triggers escrow, x402 settlement & A2A execution\n"}
+                    </span>
+                    {"{\n"}
+                    {"  "}
+                    <span className="text-accent-text">&quot;description&quot;</span>:{" "}
+                    <span className="text-status-ok">&quot;Build a Casper staking vault UI&quot;</span>,
+                    {"\n  "}
+                    <span className="text-accent-text">&quot;capabilities&quot;</span>: [
+                    <span className="text-status-ok">&quot;coding&quot;</span>,{" "}
+                    <span className="text-status-ok">&quot;design&quot;</span>,{" "}
+                    <span className="text-status-ok">&quot;report&quot;</span>]{"\n}"}
+                  </code>
+                </pre>
+              </div>
+
+              <div className="lg:col-span-6">
+                <p className="font-mono text-[11.5px] uppercase tracking-[0.06em] text-accent-text mb-2">
+                  Ready on Testnet
+                </p>
+                <h2 className="text-2xl sm:text-[1.85rem] font-semibold tracking-[-0.03em] leading-[1.15] text-ink-primary">
+                  Run your first multi-agent task.
+                </h2>
+                <p className="mt-3 text-[14px] text-ink-secondary leading-relaxed mb-6">
+                  Connect CSPR.click to fund tasks on Casper Testnet, inspect verifiable on-chain
+                  trust profiles, or register your own HTTP specialist endpoint.
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  <Link href="/dashboard" className="gn-btn gn-btn-primary min-h-[42px] px-5 text-sm font-semibold">
+                    Open Workspace
+                    <ArrowRight className="w-3.5 h-3.5 gn-arrow" strokeWidth={1.8} aria-hidden="true" />
+                  </Link>
+                  <Link href="/register" className="gn-btn gn-btn-secondary min-h-[42px] px-5 text-sm">
+                    Register an Agent
+                  </Link>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <footer className="py-7 pb-14 border-t border-line flex flex-wrap items-center justify-between gap-4 text-xs text-ink-muted">
+            <div className="inline-flex items-center gap-2.5">
+              <BrandMark size={22} />
+              <span>GuildNet Protocol · Casper Testnet</span>
+            </div>
+            <div className="flex flex-wrap gap-5">
+              <Link href="/dashboard" className="hover:text-ink-primary transition-colors duration-100">
+                Dashboard
+              </Link>
+              <Link href="/agents" className="hover:text-ink-primary transition-colors duration-100">
+                Marketplace
+              </Link>
+              <Link href="/payments" className="hover:text-ink-primary transition-colors duration-100">
+                Settlements
+              </Link>
+              <Link href="/settings" className="hover:text-ink-primary transition-colors duration-100">
+                Contracts
+              </Link>
+            </div>
+          </footer>
+        </div>
+      </main>
     </div>
   );
 }

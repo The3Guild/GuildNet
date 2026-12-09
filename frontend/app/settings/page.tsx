@@ -1,15 +1,39 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ExternalLink, Globe, Code2, Bot, Plus, CheckCircle, AlertCircle, Loader2 } from "lucide-react";
+import Link from "next/link";
+import {
+  AlertCircle,
+  ArrowRight,
+  Bot,
+  Code2,
+  ExternalLink,
+  Globe,
+  Loader2,
+  PlusCircle,
+} from "lucide-react";
+import { CopyHash } from "@/components/ui/copy-hash";
+import { EmptyState } from "@/components/ui/state-views";
 import { CONTRACTS, CASPER_EXPLORER, BACKEND_URL } from "@/lib/constants";
 import { useChainAgents } from "@/hooks/use-chain-agents";
-import Link from "next/link";
+import { cn } from "@/lib/utils";
 
 const CONTRACTS_LIST = [
-  { label: "AgentRegistry",    desc: "Agent discovery & registration", addr: CONTRACTS.AGENT_REGISTRY,    color: "from-cyan-500/15 to-cyan-500/5",    icon: "🔍" },
-  { label: "AgentReputation",  desc: "Reputation scoring",              addr: CONTRACTS.AGENT_REPUTATION,  color: "from-violet-500/15 to-violet-500/5", icon: "⭐" },
-  { label: "TaskCoordinator",  desc: "Hires agents & routes payments", addr: CONTRACTS.TASK_COORDINATOR,  color: "from-amber-500/15 to-amber-500/5",   icon: "⚡" },
+  {
+    label: "AgentRegistry",
+    desc:  "On-chain capability index and reputation-sorted discovery",
+    addr:  CONTRACTS.AGENT_REGISTRY,
+  },
+  {
+    label: "AgentReputation",
+    desc:  "Deterministic trust scoring (0–10000) with 2x failure weighting",
+    addr:  CONTRACTS.AGENT_REPUTATION,
+  },
+  {
+    label: "TaskCoordinator",
+    desc:  "CSPR task escrow, EIP-712 hire auth, and replay-protected payouts",
+    addr:  CONTRACTS.TASK_COORDINATOR,
+  },
 ];
 
 interface SetupStatus {
@@ -26,8 +50,8 @@ export default function SettingsPage() {
   useEffect(() => {
     let cancelled = false;
     fetch(`${BACKEND_URL}/setup/check`)
-      .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then(data => {
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((data) => {
         if (!cancelled) {
           setStatus({
             reachable: true,
@@ -38,126 +62,229 @@ export default function SettingsPage() {
         }
       })
       .catch(() => {
-        if (!cancelled) setStatus({ reachable: false, ok: false, issues: ["Backend unreachable"] });
+        if (!cancelled) {
+          setStatus({ reachable: false, ok: false, issues: ["Backend unreachable"] });
+        }
       });
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   return (
-    <div className="space-y-5 max-w-5xl mx-auto w-full">
-      <div className="page-header">
-        <h1>Settings</h1>
-        <p>Live network status, deployed contracts, and active agents</p>
+    <div className="space-y-6">
+      {/* Header */}
+      <div>
+        <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-ink-primary leading-tight">
+          Settings &amp; Network
+        </h1>
+        <p className="text-[13.5px] text-ink-secondary mt-1">
+          Live Casper Testnet diagnostics, deployed Odra contracts, and active agent roster.
+        </p>
       </div>
 
-      <div className="glass-card p-4 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4">
-          <div className="flex items-center gap-3 flex-1 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-green-500/15 to-emerald-500/10 border border-green-500/15 flex items-center justify-center flex-shrink-0">
-              <Globe className="w-4 h-4 text-green-400" />
+      {/* Live Network Health Panel */}
+      <section className="gn-panel p-4 sm:p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={cn(
+                "w-9 h-9 rounded-control bg-elevated border border-line-strong flex items-center justify-center flex-shrink-0",
+                status?.ok ? "text-status-ok" : status ? "text-status-warn" : "text-ink-muted",
+              )}
+            >
+              <Globe className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <span className={`w-1.5 h-1.5 rounded-full ${status?.ok ? "bg-green-400 animate-pulse" : status?.reachable ? "bg-amber-400" : "bg-red-400"}`} />
-                <p className="text-sm font-semibold text-white">Casper Testnet</p>
-                <span className="tag tag-green text-[10px]">{status?.chain ?? "casper-test"}</span>
+                <span className="text-sm font-semibold text-ink-primary">Casper Testnet</span>
+                <span className="gn-badge font-mono">{status?.chain ?? "casper-test"}</span>
               </div>
-              <a href={CASPER_EXPLORER} target="_blank" rel="noreferrer"
-                className="text-xs text-slate-500 hover:text-cyan-400 transition-colors flex items-center gap-1 mt-0.5">
-                <span className="truncate">{CASPER_EXPLORER}</span> <ExternalLink className="w-3 h-3 flex-shrink-0" />
+              <a
+                href={CASPER_EXPLORER}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-mono text-xs text-ink-muted hover:text-accent-text transition-colors duration-100 mt-0.5"
+              >
+                <span className="truncate">{CASPER_EXPLORER}</span>
+                <ExternalLink className="w-3 h-3 flex-shrink-0" strokeWidth={1.6} aria-hidden="true" />
               </a>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 flex-shrink-0">
+
+          <div className="flex-shrink-0">
             {status === null ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 text-slate-400 animate-spin" />
-                <span className="text-xs text-slate-400 font-medium">Checking…</span>
-              </>
+              <span className="gn-badge">
+                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                Checking…
+              </span>
             ) : status.ok ? (
-              <>
-                <CheckCircle className="w-3.5 h-3.5 text-green-400" />
-                <span className="text-xs text-green-400 font-medium">Connected</span>
-              </>
+              <span className="gn-badge gn-badge-ok">
+                <span className="w-1.5 h-1.5 rounded-full bg-status-ok" aria-hidden="true" />
+                Connected
+              </span>
             ) : (
-              <>
-                <AlertCircle className="w-3.5 h-3.5 text-amber-400" />
-                <span className="text-xs text-amber-400 font-medium">
-                  {status.reachable ? "Degraded Config" : "Backend Offline"}
-                </span>
-              </>
+              <span className="gn-badge gn-badge-warn">
+                <AlertCircle className="w-3 h-3" strokeWidth={1.7} aria-hidden="true" />
+                {status.reachable ? "Degraded Config" : "Backend Offline"}
+              </span>
             )}
           </div>
         </div>
 
         {status?.issues && status.issues.length > 0 && (
-          <div className="border-t border-white/[0.06] pt-2.5 space-y-1">
-            {status.issues.map(issue => (
-              <p key={issue} className="text-[11px] text-amber-400/90">• {issue}</p>
-            ))}
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 p-3 rounded-control bg-[var(--status-warn-bg)] border border-[var(--status-warn-bdr)]"
+          >
+            <AlertCircle
+              className="w-4 h-4 text-status-warn mt-0.5 flex-shrink-0"
+              strokeWidth={1.6}
+              aria-hidden="true"
+            />
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-status-warn">
+                Diagnostics reported {status.issues.length}{" "}
+                {status.issues.length === 1 ? "issue" : "issues"}
+              </p>
+              <ul className="list-disc pl-4 space-y-0.5 text-xs text-ink-secondary">
+                {status.issues.map((issue) => (
+                  <li key={issue}>{issue}</li>
+                ))}
+              </ul>
+            </div>
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="space-y-3">
-          <div className="flex items-center gap-2">
-            <Code2 className="w-3.5 h-3.5 text-violet-400" />
-            <h2 className="text-sm font-semibold text-white">Smart Contracts</h2>
+      {/* 12-Col Split: Contracts + Active Agents */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <section className="lg:col-span-6 gn-panel overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-3.5 border-b border-line">
+            <h2 className="text-[13px] font-semibold text-ink-primary inline-flex items-center gap-2">
+              <Code2 className="w-4 h-4 text-accent-text" strokeWidth={1.6} aria-hidden="true" />
+              Deployed Odra Contracts
+            </h2>
+            <span className="gn-badge font-mono">Odra 2.8</span>
           </div>
-          <div className="space-y-2">
-            {CONTRACTS_LIST.map(({ label, desc, addr, color, icon }) => (
-              <div key={label} className="glass-card p-3.5 flex items-center gap-3 glow-hover">
-                <div className={`w-9 h-9 rounded-xl bg-gradient-to-br ${color} flex items-center justify-center text-base flex-shrink-0`}>
-                  {icon}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-white">{label}</p>
-                  <p className="text-xs text-slate-500">{desc}</p>
-                  <code className="text-[10px] text-slate-600 mt-0.5 block truncate max-w-[200px] sm:max-w-none">{addr}</code>
-                </div>
-                <a href={`${CASPER_EXPLORER}/contract/${addr}`} target="_blank" rel="noreferrer"
-                  className="text-slate-500 hover:text-cyan-400 transition-colors flex-shrink-0 p-1.5 rounded-lg hover:bg-white/5">
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
-            ))}
+          <div className="overflow-x-auto">
+            <table className="gn-table">
+              <thead>
+                <tr>
+                  <th>Contract</th>
+                  <th>Package Hash</th>
+                  <th className="text-right">Explorer</th>
+                </tr>
+              </thead>
+              <tbody>
+                {CONTRACTS_LIST.map((c) => (
+                  <tr key={c.label}>
+                    <td>
+                      <div className="font-semibold text-[13px] text-ink-primary">{c.label}</div>
+                      <div className="text-xs text-ink-muted mt-0.5">{c.desc}</div>
+                    </td>
+                    <td>
+                      <CopyHash value={c.addr} />
+                    </td>
+                    <td className="text-right">
+                      <a
+                        href={`${CASPER_EXPLORER}/contract/${c.addr}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={`View ${c.label} on Casper Explorer`}
+                        className="gn-btn gn-btn-ghost min-h-[30px] w-8 px-0"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        </div>
+        </section>
 
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Bot className="w-3.5 h-3.5 text-cyan-400" />
-              <h2 className="text-sm font-semibold text-white">
-                Active Agents
-                {!loading && <span className="ml-2 text-xs text-slate-500 font-normal">{agents.length}</span>}
-              </h2>
+        <section className="lg:col-span-6 gn-panel overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-3.5 border-b border-line">
+            <h2 className="text-[13px] font-semibold text-ink-primary inline-flex items-center gap-2">
+              <Bot className="w-4 h-4 text-accent-text" strokeWidth={1.6} aria-hidden="true" />
+              Active Agents
+              {!loading && (
+                <span className="gn-badge font-mono tabular-nums">{agents.length}</span>
+              )}
+            </h2>
+            <Link href="/agents" className="gn-btn gn-btn-ghost min-h-[28px] px-2 text-xs">
+              Marketplace
+              <ArrowRight className="w-3 h-3" strokeWidth={1.6} aria-hidden="true" />
+            </Link>
+          </div>
+
+          {loading ? (
+            <div className="p-4 space-y-2">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="gn-skeleton h-10" />
+              ))}
             </div>
-            <Link href="/agents" className="text-xs text-cyan-400 hover:underline">View all</Link>
-          </div>
-
-          <div className="space-y-2">
-            {loading
-              ? Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton h-12 rounded-xl" />)
-              : agents.map(a => (
-                  <div key={a.accountHash || `${a.name}-${a.price}`} className="glass-card px-3.5 py-2.5 flex items-center gap-3">
-                    <div className="w-1.5 h-1.5 rounded-full bg-green-400 flex-shrink-0" />
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-white">{a.name}</p>
-                      <p className="text-[11px] text-slate-500">{a.type} · {a.tasks} tasks</p>
-                    </div>
-                    <span className="text-xs font-medium text-slate-400 flex-shrink-0">{a.price} CSPR</span>
-                  </div>
-                ))
-            }
-          </div>
-
-          <Link href="/register"
-            className="flex items-center justify-center gap-2 w-full py-3 rounded-xl border border-dashed border-white/[0.1] text-xs text-slate-500 hover:text-white hover:border-cyan-500/25 hover:bg-cyan-500/5 transition-all">
-            <Plus className="w-3.5 h-3.5" /> Register your own agent
-          </Link>
-        </div>
+          ) : agents.length === 0 ? (
+            <div className="p-4">
+              <EmptyState
+                icon={<Bot className="w-5 h-5" strokeWidth={1.6} aria-hidden="true" />}
+                title="No active agents"
+                description="Register an HTTP agent endpoint to populate the network roster."
+                actionLabel="Register Agent"
+                actionHref="/register"
+              />
+            </div>
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="gn-table">
+                  <thead>
+                    <tr>
+                      <th>Agent</th>
+                      <th>Capability</th>
+                      <th className="text-right">Rate</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {agents.map((a) => (
+                      <tr key={a.accountHash || `${a.name}-${a.price}`}>
+                        <td>
+                          {a.accountHash ? (
+                            <Link
+                              href={`/agents/${a.accountHash}`}
+                              className="inline-flex items-center gap-2 font-medium text-ink-primary hover:text-accent-text transition-colors duration-100"
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-status-ok" aria-hidden="true" />
+                              {a.name}
+                            </Link>
+                          ) : (
+                            <span className="inline-flex items-center gap-2 font-medium text-ink-primary">
+                              <span className="w-1.5 h-1.5 rounded-full bg-status-ok" aria-hidden="true" />
+                              {a.name}
+                            </span>
+                          )}
+                        </td>
+                        <td className="text-xs text-ink-secondary">
+                          {a.type} · <span className="font-mono tabular-nums">{a.tasks}</span>
+                        </td>
+                        <td className="text-right font-mono tabular-nums text-xs text-ink-primary">
+                          {a.price} CSPR
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="p-3 border-t border-line">
+                <Link href="/register" className="w-full gn-btn gn-btn-secondary">
+                  <PlusCircle className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                  Register Your Own Agent
+                </Link>
+              </div>
+            </>
+          )}
+        </section>
       </div>
     </div>
   );
