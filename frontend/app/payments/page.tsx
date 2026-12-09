@@ -1,10 +1,19 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  CreditCard,
+  ExternalLink,
+  Receipt,
+  Wallet,
+} from "lucide-react";
 import { useWallet } from "@/hooks/use-wallet";
+import { CopyHash } from "@/components/ui/copy-hash";
+import { EmptyState, ErrorState } from "@/components/ui/state-views";
 import { CASPER_EXPLORER, BACKEND_URL } from "@/lib/constants";
-import { shortenAddress } from "@/lib/utils";
-import { ExternalLink, ArrowUpRight, ArrowDownLeft, Wallet, Receipt, Loader2, TrendingUp, Users, CreditCard } from "lucide-react";
+import { shortenAddress, cn } from "@/lib/utils";
 
 interface Settlement {
   hash:       string;
@@ -17,156 +26,267 @@ interface Settlement {
   timestamp:  string;
 }
 
+type DirectionFilter = "all" | "out" | "in";
+
 export default function PaymentsPage() {
-  const { connected, address, accountHash, connect } = useWallet();
+  const { connected, accountHash, connect } = useWallet();
   const [settlements, setSettlements] = useState<Settlement[]>([]);
-  const [loading, setLoading]         = useState(true);
-  const [error, setError]             = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [dirFilter, setDirFilter] = useState<DirectionFilter>("all");
+  const [reloadTick, setReloadTick] = useState(0);
+
+  function loadHistory() {
+    setLoading(true);
+    setError(null);
+    setReloadTick((t) => t + 1);
+  }
 
   useEffect(() => {
+    let cancelled = false;
     fetch(`${BACKEND_URL}/x402/history`)
-      .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then(data => setSettlements(data.settlements ?? []))
-      .catch(e => setError(e.message))
-      .finally(() => setLoading(false));
-  }, []);
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((data) => {
+        if (!cancelled) setSettlements(data.settlements ?? []);
+      })
+      .catch((e) => {
+        if (!cancelled) setError((e as Error).message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadTick]);
 
   // Match against derived Casper account hash ("00<64hex>"), NOT public key ("01...")
   const walletHashLower = accountHash.toLowerCase();
 
+  const visibleRows = settlements.filter((s) => {
+    if (!walletHashLower || dirFilter === "all") return true;
+    if (dirFilter === "out") return s.from.toLowerCase() === walletHashLower;
+    return s.to.toLowerCase() === walletHashLower;
+  });
+
   const totalOut = settlements
-    .filter(s => !walletHashLower || s.from.toLowerCase() === walletHashLower)
+    .filter((s) => !walletHashLower || s.from.toLowerCase() === walletHashLower)
     .reduce((sum, x) => sum + parseFloat(x.amount || "0") / 1e9, 0);
 
-  const uniqueAgents = new Set(settlements.map(s => s.to)).size;
+  const uniqueAgents = new Set(settlements.map((s) => s.to)).size;
 
   return (
-    <div className="space-y-5 max-w-5xl mx-auto w-full">
-      <div className="page-header">
-        <h1>Payments</h1>
-        <p>Settled escrow and x402 payment history on Casper Testnet</p>
-      </div>
-
-      {/* Stats cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        {[
-          { label: walletHashLower ? "Your Total Spent" : "Total Volume", value: `${totalOut.toFixed(2)} CSPR`, icon: CreditCard, color: "text-cyan-400", bg: "from-cyan-500/15 to-cyan-500/5" },
-          { label: "Transactions", value: String(settlements.length), icon: TrendingUp, color: "text-violet-400", bg: "from-violet-500/15 to-violet-500/5" },
-          { label: "Agents Paid", value: String(uniqueAgents), icon: Users, color: "text-green-400", bg: "from-green-500/15 to-green-500/5" },
-        ].map(({ label, value, icon: Icon, color, bg }) => (
-          <div key={label} className="glass-card stat-card p-4">
-            <div className={`w-7 h-7 rounded-lg bg-gradient-to-br ${bg} flex items-center justify-center mb-3`}>
-              <Icon className={`w-3.5 h-3.5 ${color}`} />
-            </div>
-            <p className="text-lg font-bold text-white tabular-nums">{value}</p>
-            <p className="text-[11px] text-slate-500">{label}</p>
-          </div>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Wallet sidebar */}
-        <div className="order-2 lg:order-1 space-y-3">
-          {!connected ? (
-            <div className="glass-card p-5 text-center space-y-3">
-              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-cyan-500/10 to-violet-500/10 flex items-center justify-center mx-auto">
-                <Wallet className="w-6 h-6 text-slate-500" />
-              </div>
-              <p className="text-xs text-slate-400">Connect wallet to filter your outgoing &amp; incoming payments</p>
-              <button onClick={connect} className="btn-primary px-5 py-2 rounded-xl text-xs w-full">Connect Wallet</button>
-            </div>
-          ) : (
-            <div className="glass-card p-4 space-y-2">
-              <p className="text-[11px] text-slate-500">Connected Wallet</p>
-              <div className="flex items-center gap-2">
-                <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse flex-shrink-0" />
-                <code className="text-xs text-white truncate flex-1">{shortenAddress(address)}</code>
-                <a href={`${CASPER_EXPLORER}/account/${address}`} target="_blank" rel="noreferrer"
-                  className="text-slate-500 hover:text-cyan-400 transition-colors flex-shrink-0">
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
-              {accountHash && (
-                <p className="text-[10px] text-slate-600 font-mono truncate">
-                  Hash: {shortenAddress(accountHash)}
-                </p>
-              )}
-            </div>
-          )}
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-ink-primary leading-tight">
+            Payments
+          </h1>
+          <p className="text-[13.5px] text-ink-secondary mt-1">
+            Auditable escrow and gasless x402 facilitator settlements on Casper Testnet.
+          </p>
         </div>
 
-        {/* Settlement list */}
-        <div className="lg:col-span-2 order-1 lg:order-2">
-          {loading ? (
-            <div className="glass-card p-8 sm:p-10 text-center h-full flex flex-col items-center justify-center">
-              <Loader2 className="w-6 h-6 text-cyan-400 animate-spin mx-auto mb-2" />
-              <p className="text-slate-500 text-xs">Loading settlement history…</p>
-            </div>
-          ) : error ? (
-            <div className="glass-card p-8 sm:p-10 text-center h-full flex flex-col items-center justify-center">
-              <p className="text-amber-400 text-sm mb-1">Could not load settlements</p>
-              <p className="text-slate-600 text-xs">{error}</p>
-            </div>
-          ) : settlements.length > 0 ? (
-            <div className="space-y-2">
-              <h2 className="text-sm font-semibold text-white mb-2">Settled Payments</h2>
-              {settlements.map(s => {
-                const isPayer = Boolean(walletHashLower && s.from.toLowerCase() === walletHashLower);
-                const isPayee = Boolean(walletHashLower && s.to.toLowerCase() === walletHashLower);
-                const amountCSPR = (parseFloat(s.amount || "0") / 1e9).toFixed(2);
-                const explorerPath = s.rail === "escrow" ? "transaction" : "deploy";
+        {connected ? (
+          <div
+            role="group"
+            aria-label="Filter payments by direction"
+            className="inline-flex items-center p-0.5 rounded-control bg-canvas border border-line gap-0.5"
+          >
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "out", label: "Outgoing" },
+                { id: "in",  label: "Incoming" },
+              ] as Array<{ id: DirectionFilter; label: string }>
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                aria-pressed={dirFilter === f.id}
+                onClick={() => setDirFilter(f.id)}
+                className={cn(
+                  "px-2.5 py-1 rounded text-xs font-medium transition-colors duration-100",
+                  dirFilter === f.id
+                    ? "bg-elevated text-ink-primary shadow-[inset_0_0_0_1px_var(--border-strong)]"
+                    : "text-ink-secondary hover:text-ink-primary",
+                )}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <button type="button" onClick={connect} className="gn-btn gn-btn-secondary">
+            <Wallet className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+            Connect Wallet to Filter
+          </button>
+        )}
+      </div>
 
-                return (
-                  <div key={s.hash} className="glass-card px-2.5 sm:px-4 py-2.5 sm:py-3 flex items-center gap-2 sm:gap-3 hover:bg-white/[0.03] transition-colors">
-                    <div className={`w-7 h-7 sm:w-8 sm:h-8 rounded-full flex items-center justify-center flex-shrink-0 ${isPayer ? "bg-red-500/8" : "bg-green-500/8"}`}>
-                      {isPayer
-                        ? <ArrowUpRight className="w-4 h-4 text-red-400" />
-                        : <ArrowDownLeft className="w-4 h-4 text-green-400" />}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm text-white truncate">
-                        {isPayer
-                          ? `Paid ${shortenAddress(s.to)}`
-                          : isPayee
-                          ? `Received from ${shortenAddress(s.from)}`
-                          : `${shortenAddress(s.from)} → ${shortenAddress(s.to)}`}
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <code className="text-[11px] text-slate-500 truncate">{s.hash.slice(0, 16)}…</code>
-                        {s.rail && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.04] text-slate-400">
+      {/* 3-Cell Hairline Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 bg-surface border border-line rounded-panel overflow-hidden">
+        <div className="px-5 py-4 border-b sm:border-b-0 sm:border-r border-line flex flex-col gap-1">
+          <span className="text-xs font-medium text-ink-muted">
+            {walletHashLower ? "Your Total Spent" : "Total Network Volume"}
+          </span>
+          <span className="font-mono tabular-nums text-2xl font-semibold tracking-[-0.02em] text-ink-primary">
+            {`${totalOut.toFixed(2)} CSPR`}
+          </span>
+        </div>
+        <div className="px-5 py-4 border-b sm:border-b-0 sm:border-r border-line flex flex-col gap-1">
+          <span className="text-xs font-medium text-ink-muted">Transactions</span>
+          <span className="font-mono tabular-nums text-2xl font-semibold tracking-[-0.02em] text-ink-primary">
+            {settlements.length}
+          </span>
+        </div>
+        <div className="px-5 py-4 flex flex-col gap-1">
+          <span className="text-xs font-medium text-ink-muted">Agents Paid</span>
+          <span className="font-mono tabular-nums text-2xl font-semibold tracking-[-0.02em] text-ink-primary">
+            {uniqueAgents}
+          </span>
+        </div>
+      </div>
+
+      {/* Settlement Ledger */}
+      {loading ? (
+        <div className="gn-panel p-4 space-y-2.5">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div key={i} className="gn-skeleton h-11" />
+          ))}
+        </div>
+      ) : error ? (
+        <ErrorState
+          title="Could not load settlements"
+          description={error}
+          onRetry={loadHistory}
+        />
+      ) : visibleRows.length === 0 ? (
+        <EmptyState
+          icon={<Receipt className="w-5 h-5" strokeWidth={1.6} aria-hidden="true" />}
+          title="No transactions yet"
+          description="Submit a task or send a direct x402 payment to an agent to see verified on-chain settlements here."
+          actionLabel="Create a Task"
+          actionHref="/tasks"
+        />
+      ) : (
+        <section className="gn-panel overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 border-b border-line">
+            <h2 className="text-[13px] font-semibold text-ink-primary inline-flex items-center gap-2">
+              <CreditCard className="w-4 h-4 text-accent-text" strokeWidth={1.6} aria-hidden="true" />
+              Settlement Ledger
+            </h2>
+            {walletHashLower && (
+              <span className="font-mono text-[11.5px] text-ink-muted">
+                Account {shortenAddress(accountHash)}
+              </span>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="gn-table">
+              <thead>
+                <tr>
+                  <th>Counterparty</th>
+                  <th>Rail</th>
+                  <th>Capability</th>
+                  <th>Tx Hash</th>
+                  <th>Time</th>
+                  <th className="text-right">Amount (CSPR)</th>
+                  <th className="text-right">Explorer</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleRows.map((s) => {
+                  const isPayer = Boolean(
+                    walletHashLower && s.from.toLowerCase() === walletHashLower,
+                  );
+                  const isPayee = Boolean(
+                    walletHashLower && s.to.toLowerCase() === walletHashLower,
+                  );
+                  const amountCSPR = (parseFloat(s.amount || "0") / 1e9).toFixed(2);
+                  const explorerPath = s.rail === "escrow" ? "transaction" : "deploy";
+
+                  return (
+                    <tr key={s.hash}>
+                      <td>
+                        <div className="flex items-center gap-2">
+                          <span className={isPayer ? "text-status-err" : "text-status-ok"}>
+                            {isPayer ? (
+                              <ArrowUpRight className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
+                            ) : (
+                              <ArrowDownLeft className="w-4 h-4" strokeWidth={1.6} aria-hidden="true" />
+                            )}
+                          </span>
+                          <span className="font-mono text-xs text-ink-primary whitespace-nowrap">
+                            {isPayer
+                              ? `Paid ${shortenAddress(s.to)}`
+                              : isPayee
+                                ? `Received from ${shortenAddress(s.from)}`
+                                : `${shortenAddress(s.from)} → ${shortenAddress(s.to)}`}
+                          </span>
+                        </div>
+                      </td>
+                      <td>
+                        {s.rail ? (
+                          <span
+                            className={cn("gn-badge", s.rail === "x402" && "gn-badge-accent")}
+                          >
                             {s.rail}
                           </span>
+                        ) : (
+                          <span className="text-ink-muted">—</span>
                         )}
-                        {s.capability && (
-                          <span className="text-[10px] text-slate-600 hidden sm:inline">· {s.capability}</span>
+                      </td>
+                      <td className="capitalize text-ink-secondary text-xs">
+                        {s.capability || "—"}
+                      </td>
+                      <td>
+                        <CopyHash value={s.hash} display={`${s.hash.slice(0, 12)}…`} />
+                      </td>
+                      <td className="font-mono text-xs text-ink-muted tabular-nums whitespace-nowrap">
+                        {s.timestamp
+                          ? new Date(s.timestamp).toLocaleDateString(undefined, {
+                              month: "short",
+                              day: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })
+                          : "—"}
+                      </td>
+                      <td
+                        className={cn(
+                          "text-right font-mono tabular-nums font-semibold whitespace-nowrap",
+                          isPayer
+                            ? "text-status-err"
+                            : isPayee
+                              ? "text-status-ok"
+                              : "text-ink-primary",
                         )}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1 sm:gap-2 flex-shrink-0">
-                      <span className={`text-xs sm:text-sm font-medium tabular-nums ${isPayer ? "text-red-400" : isPayee ? "text-green-400" : "text-slate-200"}`}>
-                        {isPayer ? "−" : isPayee ? "+" : ""}{amountCSPR}
-                      </span>
-                      <a href={`${CASPER_EXPLORER}/${explorerPath}/${s.hash}`} target="_blank" rel="noreferrer"
-                        className="text-slate-500 hover:text-cyan-400 transition-colors p-1">
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="glass-card p-8 sm:p-10 text-center h-full flex flex-col items-center justify-center">
-              <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-cyan-500/10 to-violet-500/10 flex items-center justify-center mx-auto mb-3">
-                <Receipt className="w-7 h-7 text-slate-600" />
-              </div>
-              <p className="text-slate-500 text-sm font-medium">No transactions yet</p>
-              <p className="text-slate-600 text-xs mt-1">Submit a task to see payments here.</p>
-            </div>
-          )}
-        </div>
-      </div>
+                      >
+                        {isPayer ? "−" : isPayee ? "+" : ""}
+                        {amountCSPR}
+                      </td>
+                      <td className="text-right">
+                        <a
+                          href={`${CASPER_EXPLORER}/${explorerPath}/${s.hash}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label="View settlement on Casper Explorer"
+                          className="gn-btn gn-btn-ghost min-h-[30px] w-8 px-0"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" strokeWidth={1.6} aria-hidden="true" />
+                        </a>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 }
