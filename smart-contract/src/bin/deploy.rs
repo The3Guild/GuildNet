@@ -11,6 +11,7 @@
 //!   ODRA_CASPER_LIVENET_SECRET_KEY_PATH
 //!   ODRA_CASPER_LIVENET_EVENTS_URL
 //!   ODRA_CASPER_LIVENET_CHAIN_NAME
+//!   UPGRADABLE (optional, default: "true" — set "false" to lock packages)
 //!
 //! See .env.sample for the full list of required variables.
 
@@ -21,7 +22,7 @@ use guildnet::{
     x402,
 };
 use odra::casper_types::U512;
-use odra::host::{Deployer, HostEnv, NoArgs};
+use odra::host::{Deployer, HostEnv, InstallConfig, NoArgs};
 use odra::prelude::{Address, Addressable};
 use odra_casper_livenet_env::env;
 
@@ -39,6 +40,10 @@ fn main() {
     let chain_name = std::env::var("ODRA_CASPER_LIVENET_CHAIN_NAME")
         .unwrap_or_else(|_| "casper-test".to_string());
 
+    let upgradable = std::env::var("UPGRADABLE")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no"))
+        .unwrap_or(true);
+
     let env: HostEnv = env();
     let deployer = env.caller();
 
@@ -46,19 +51,35 @@ fn main() {
     println!(" GuildNet — Casper Deploy ({chain_name})");
     println!("═══════════════════════════════════════════════════════════");
     println!(" Deployer : {:?}", deployer);
+    println!(
+        " Mode     : {}",
+        if upgradable {
+            "upgradable (unlocked package)"
+        } else {
+            "immutable (locked package)"
+        }
+    );
     println!();
 
     // ── 1. Deploy AgentRegistry ───────────────────────────────────────────
     println!("[1/6] Deploying AgentRegistry…");
     env.set_gas(DEPLOY_GAS);
-    let mut registry = AgentRegistry::deploy(&env, NoArgs);
+    let mut registry = AgentRegistry::deploy_with_cfg(
+        &env,
+        NoArgs,
+        InstallConfig::new::<AgentRegistry>(upgradable, true),
+    );
     let reg_hash = format_contract_hash(&registry.address());
     println!("      ✓ AgentRegistry   : {reg_hash}");
 
     // ── 2. Deploy AgentReputation ─────────────────────────────────────────
     println!("[2/6] Deploying AgentReputation…");
     env.set_gas(DEPLOY_GAS);
-    let mut reputation = AgentReputation::deploy(&env, NoArgs);
+    let mut reputation = AgentReputation::deploy_with_cfg(
+        &env,
+        NoArgs,
+        InstallConfig::new::<AgentReputation>(upgradable, true),
+    );
     let rep_hash = format_contract_hash(&reputation.address());
     println!("      ✓ AgentReputation : {rep_hash}");
 
@@ -66,7 +87,7 @@ fn main() {
     // TaskCoordinator derives its own contract_package_hash from self_address()
     println!("[3/6] Deploying TaskCoordinator…");
     env.set_gas(DEPLOY_GAS);
-    let coordinator = TaskCoordinator::deploy(
+    let coordinator = TaskCoordinator::deploy_with_cfg(
         &env,
         TaskCoordinatorInitArgs {
             registry:    registry.address(),
@@ -74,6 +95,7 @@ fn main() {
             coordinator: deployer,
             chain_name:  chain_name.clone(),
         },
+        InstallConfig::new::<TaskCoordinator>(upgradable, true),
     );
     let coord_hash = format_contract_hash(&coordinator.address());
     println!("      ✓ TaskCoordinator : {coord_hash}");

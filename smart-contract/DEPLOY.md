@@ -58,8 +58,11 @@ smart-contract/
 │   ├── agent_reputation.rs  # verifiable reputation scores
 │   ├── task_coordinator.rs  # hiring + CSPR payments
 │   └── bin/
-│       └── deploy.rs        # livenet deploy script
-└── wasm/               # compiled .wasm files (auto-generated)
+│       ├── deploy.rs        # livenet deploy script (upgradable by default)
+│       └── upgrade.rs       # livenet in-place upgrade script
+├── deploy.sh                # build + deploy wrapper
+├── upgrade.sh               # build + upgrade wrapper
+└── wasm/                    # compiled .wasm files (auto-generated)
 ```
 
 ---
@@ -228,6 +231,48 @@ TASK_COORDINATOR_HASH=hash-ccc333…
 ```
 
 Also add them to the README deploy table.
+
+---
+
+## Step 9 — Upgrading Deployed Contracts
+
+`deploy.rs` deploys all three contracts as **upgradable (unlocked) Casper packages**
+by default (`odra_cfg_is_upgradable = true`; set `UPGRADABLE=false` if you ever want
+permanently locked packages).
+
+> **Note on existing deployments:** Any contract deployed before this change was
+> installed as **locked** (Odra's default) and cannot be upgraded in place. Run one
+> fresh `./deploy.sh` first so future updates can be upgraded without changing hashes.
+
+### Upgrade a single contract or all three
+
+1. Make sure `.env` has your original deployer key (`ODRA_CASPER_LIVENET_SECRET_KEY_PATH`)
+   and the deployed package hashes (`AGENT_REGISTRY_PACKAGE_HASH`,
+   `AGENT_REPUTATION_PACKAGE_HASH`, `TASK_COORDINATOR_PACKAGE_HASH`).
+2. Run `upgrade.sh` (it automatically runs `cargo odra build` before upgrading):
+
+```bash
+# Upgrade one contract using the package hash in .env
+./upgrade.sh coordinator
+./upgrade.sh registry
+./upgrade.sh reputation
+
+# Or pass an explicit package hash
+./upgrade.sh coordinator hash-bc9399...
+
+# Or upgrade all three in order using .env hashes
+./upgrade.sh all
+```
+
+### Safe upgrade rules (storage layout)
+- **Preserve existing storage fields:** Do not reorder, rename, or change the types of
+  existing `Var`, `Mapping`, or `List` fields in the contract structs — append new
+  fields at the end so existing on-chain state remains readable.
+- **State migrations:** If a future upgrade needs to initialize new fields or transform
+  data, add a `pub fn upgrade(&mut self, ...)` method to the contract module and pass
+  its generated `<Contract>UpgradeArgs` from `src/bin/upgrade.rs`.
+- **Keep the deployer key safe:** Only the deployer account holding the package access
+  `URef` can publish new contract versions.
 
 ---
 

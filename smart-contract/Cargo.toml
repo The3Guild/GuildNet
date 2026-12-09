@@ -48,6 +48,13 @@ path = "src/bin/deploy.rs"
 required-features = ["livenet"]
 test = false
 
+# ── Livenet upgrade script ────────────────────────────────────────────────────
+[[bin]]
+name = "upgrade"
+path = "src/bin/upgrade.rs"
+required-features = ["livenet"]
+test = false
+
 [profile.release]
 codegen-units = 1
 lto           = true
