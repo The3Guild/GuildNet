@@ -2,424 +2,641 @@
 @tailwind components;
 @tailwind utilities;
 
-/* ==========================================================================
-   GuildNet Design System — Warm Monochrome Dark + Forged Copper
-   Single source of truth synced with internal_docs/brand.md
-   ========================================================================== */
+/* ============================================================================
+   GuildNet — Design System v2
+   ============================================================================
+   Architecture
+   ────────────
+   1. Design Tokens      — :root CSS custom properties (single source of truth)
+   2. Base Reset         — box model, html/body, focus, selection, scrollbar
+   3. Surface Primitives — panels, overlays
+   4. Button System      — primary (gradient), secondary, ghost, danger
+   5. Form Controls      — inputs, textareas
+   6. Logo Gradient      — utility classes for the cyan→blue→purple→magenta arc
+   7. Badges             — status chips
+   8. Reputation Bar     — 5-tier trust indicator
+   9. Skeleton Loader    — loading state
+  10. Data Table         — structured tabular data
+  11. Motion & Animation — hero stages, roll-slots, beacon dot, flow steps
+  12. Responsive Helpers — safe-area, hover-only micro-interactions
+  13. Accessibility      — reduced-motion override
+
+   Brand palette (from logo.png)
+   ──────────────────────────────
+   Cyan    #00C8F0  — network activity, speed
+   Blue    #3D58E0  — trust, protocol, identity
+   Purple  #7C3AED  — AI intelligence, agentic systems
+   Magenta #A21CAF  — creativity, generative flow
+   ============================================================================ */
+
+
+/* ── 1. Design Tokens ───────────────────────────────────────────────────────── */
 
 :root {
-  --bg-canvas:       #0E0D0C;
-  --bg-surface:      #151412;
-  --bg-elevated:     #1C1A17;
-  --bg-hover:        #25221E;
-  --bg-active:       #2D2924;
-  --bg-code:         #11100E;
 
-  --text-primary:    #F3EFE8;
-  --text-secondary:  #ABA59B;
-  --text-muted:      #8E887E;
+  /* Backgrounds — warm dark scale, 6 stops */
+  --bg-canvas:        #0E0D0C; /* page root              */
+  --bg-surface:       #151412; /* primary card/panel     */
+  --bg-elevated:      #1C1A17; /* raised elements        */
+  --bg-hover:         #25221E; /* interactive hover fill */
+  --bg-active:        #2D2924; /* pressed / selected     */
+  --bg-code:          #11100E; /* monospace blocks       */
 
-  --accent:          #D97706;
-  --accent-hover:    #EA8C16;
-  --accent-pressed:  #B45309;
-  --accent-ink:      #0E0D0C;
-  --accent-text:     #F59E0B;
-  --accent-subtle:   rgba(217, 119, 6, 0.12);
-  --accent-border:   rgba(245, 158, 11, 0.32);
+  /* Typography — 3-tier hierarchy */
+  --text-primary:     #F3EFE8; /* headings, body, labels */
+  --text-secondary:   #ABA59B; /* supporting text        */
+  --text-muted:       #8E887E; /* placeholders, metadata */
 
-  --border-hairline: rgba(243, 239, 232, 0.08);
-  --border-strong:   rgba(243, 239, 232, 0.16);
-  --border-focus:    #F59E0B;
+  /* Accent — indigo-blue (logo gradient midpoint) */
+  --accent:           #4F46E5; /* primary interactive    */
+  --accent-hover:     #6366F1; /* hover state            */
+  --accent-pressed:   #3730A3; /* active/pressed state   */
+  --accent-ink:       #F3EFE8; /* text on accent bg      */
+  --accent-text:      #818CF8; /* accent-tinted text     */
+  --accent-subtle:    rgba(79, 70, 229, 0.14);  /* tinted surface   */
+  --accent-border:    rgba(99, 102, 241, 0.36); /* accent ring      */
 
-  --status-ok:       #34D399;
-  --status-ok-bg:    rgba(52, 211, 153, 0.10);
-  --status-ok-bdr:   rgba(52, 211, 153, 0.24);
+  /* Logo colour stops — individual tokens for direct use */
+  --logo-cyan:        #00C8F0;
+  --logo-blue:        #3D58E0;
+  --logo-purple:      #7C3AED;
+  --logo-magenta:     #A21CAF;
 
-  --status-warn:     #FBBF24;
-  --status-warn-bg:  rgba(251, 191, 36, 0.10);
-  --status-warn-bdr: rgba(251, 191, 36, 0.24);
+  /* Logo gradient — the canonical brand expression */
+  --gradient-logo:    linear-gradient(
+                        135deg,
+                        #00C8F0  0%,
+                        #3D58E0 40%,
+                        #7C3AED 75%,
+                        #A21CAF 100%
+                      );
 
-  --status-err:      #F87171;
-  --status-err-bg:   rgba(248, 113, 113, 0.10);
-  --status-err-bdr:  rgba(248, 113, 113, 0.26);
+  /* Gradient variants for hover/pressed states */
+  --gradient-logo-hover:    linear-gradient(135deg, #22D3EE 0%, #4F46E5 40%, #9333EA 75%, #C026D3 100%);
+  --gradient-logo-pressed:  linear-gradient(135deg, #0891B2 0%, #3730A3 40%, #6D28D9 75%, #86198F 100%);
 
-  --radius-badge:    4px;
-  --radius-control:  6px;
-  --radius-panel:    10px;
-  --radius-modal:    12px;
+  /* Borders */
+  --border-hairline:  rgba(243, 239, 232, 0.08); /* subtle divider  */
+  --border-strong:    rgba(243, 239, 232, 0.16); /* visible border  */
+  --border-focus:     #6366F1;                   /* keyboard focus  */
 
-  --ease-out:        cubic-bezier(0.23, 1, 0.32, 1);
-  --shadow-overlay:  0 20px 48px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border-strong);
+  /* Semantic status colours */
+  --status-ok:        #34D399;
+  --status-ok-bg:     rgba(52, 211, 153, 0.10);
+  --status-ok-bdr:    rgba(52, 211, 153, 0.24);
+
+  --status-warn:      #FBBF24;
+  --status-warn-bg:   rgba(251, 191, 36, 0.10);
+  --status-warn-bdr:  rgba(251, 191, 36, 0.24);
+
+  --status-err:       #F87171;
+  --status-err-bg:    rgba(248, 113, 113, 0.10);
+  --status-err-bdr:   rgba(248, 113, 113, 0.26);
+
+  /* Border-radius scale */
+  --radius-badge:     4px;
+  --radius-control:   6px;
+  --radius-panel:     10px;
+  --radius-modal:     12px;
+
+  /* Motion */
+  --ease-out:         cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-spring:      cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-fast:    80ms;
+  --duration-base:    120ms;
+  --duration-slow:    280ms;
+  --duration-enter:   360ms;
+
+  /* Elevation */
+  --shadow-sm:        0 1px 3px rgba(0, 0, 0, 0.30);
+  --shadow-md:        0 4px 12px rgba(0, 0, 0, 0.35);
+  --shadow-overlay:   0 20px 48px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--border-strong);
+  --shadow-glow:      0 0 24px rgba(79, 70, 229, 0.25);
 }
 
-*, *::before, *::after {
+
+/* ── 2. Base Reset ──────────────────────────────────────────────────────────── */
+
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
 html {
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  scroll-behavior: smooth;
-  overflow-x: hidden;
+  background:       var(--bg-canvas);
+  color:            var(--text-primary);
+  scroll-behavior:  smooth;
+  overflow-x:       hidden;
+  text-size-adjust: 100%;
 }
 
 body {
-  background: var(--bg-canvas);
-  color: var(--text-primary);
-  min-height: 100vh;
-  overflow-x: hidden;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  background:               var(--bg-canvas);
+  color:                    var(--text-primary);
+  min-height:               100vh;
+  overflow-x:               hidden;
+  -webkit-font-smoothing:   antialiased;
+  -moz-osx-font-smoothing:  grayscale;
 }
 
+/* Keyboard focus ring — visible only for keyboard navigation */
 :focus-visible {
-  outline: 2px solid var(--border-focus);
+  outline:        2px solid var(--border-focus);
   outline-offset: 2px;
-  border-radius: var(--radius-control);
+  border-radius:  var(--radius-control);
 }
 
+/* Text selection */
 ::selection {
-  background: rgba(217, 119, 6, 0.35);
-  color: var(--text-primary);
+  background: rgba(79, 70, 229, 0.30);
+  color:      var(--text-primary);
 }
 
-/* Custom subtle scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(243, 239, 232, 0.12);
+/* Scrollbar — thin, unobtrusive */
+::-webkit-scrollbar        { width: 5px; height: 5px; }
+::-webkit-scrollbar-track  { background: transparent; }
+::-webkit-scrollbar-thumb  {
+  background:    rgba(243, 239, 232, 0.12);
   border-radius: 99px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(243, 239, 232, 0.24);
+  background: rgba(243, 239, 232, 0.22);
 }
 
-/* ── Shared Surface & Control Primitives ─────────────────────────────────── */
 
+/* ── 3. Surface Primitives ──────────────────────────────────────────────────── */
+
+/* Base panel — 1pt hairline border on surface background */
 .gn-panel {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
+  background:    var(--bg-surface);
+  border:        1px solid var(--border-hairline);
   border-radius: var(--radius-panel);
 }
 
+/* Elevated panel — sits one layer above .gn-panel */
 .gn-panel-elevated {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-hairline);
+  background:    var(--bg-elevated);
+  border:        1px solid var(--border-hairline);
   border-radius: var(--radius-panel);
 }
 
-.gn-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 0 14px;
-  border-radius: var(--radius-control);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  border: 1px solid transparent;
-  transition:
-    background-color 100ms var(--ease-out),
-    border-color 100ms var(--ease-out),
-    color 100ms var(--ease-out),
-    transform 100ms var(--ease-out);
+/* Full-screen overlay backdrop */
+.gn-overlay {
+  position:   fixed;
+  inset:      0;
+  background: rgba(10, 9, 8, 0.72);
+  backdrop-filter: blur(4px);
+  z-index:    40;
 }
+
+
+/* ── 4. Button System ───────────────────────────────────────────────────────── */
+
+/* Base — shared layout and motion. Extend with a variant modifier. */
+.gn-btn {
+  display:         inline-flex;
+  align-items:     center;
+  justify-content: center;
+  gap:             7px;
+  min-height:      36px;
+  padding:         0 16px;
+  border-radius:   var(--radius-control);
+  font-size:       13px;
+  font-weight:     500;
+  line-height:     1;
+  white-space:     nowrap;
+  user-select:     none;
+  border:          1px solid transparent;
+  cursor:          pointer;
+  /* Solid-color-aware transition */
+  transition:
+    background-color var(--duration-base) var(--ease-out),
+    border-color     var(--duration-base) var(--ease-out),
+    color            var(--duration-base) var(--ease-out),
+    box-shadow       var(--duration-base) var(--ease-out),
+    transform        var(--duration-fast) var(--ease-out);
+}
+
 .gn-btn:active:not(:disabled) {
   transform: translateY(1px);
 }
+
 .gn-btn:disabled {
-  opacity: 0.48;
-  cursor: not-allowed;
+  opacity: 0.42;
+  cursor:  not-allowed;
+  pointer-events: none;
 }
 
+/* Primary — solid accent, light ink, subtle glow on hover */
 .gn-btn-primary {
-  background: var(--accent);
-  color: var(--accent-ink);
+  background:  var(--accent);
+  color:       var(--accent-ink);
   font-weight: 600;
 }
 .gn-btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background:  var(--accent-hover);
+  box-shadow:  var(--shadow-glow);
 }
 .gn-btn-primary:active:not(:disabled) {
   background: var(--accent-pressed);
+  box-shadow: none;
 }
 
+/* Secondary — elevated surface with visible border */
 .gn-btn-secondary {
-  background: var(--bg-elevated);
+  background:   var(--bg-elevated);
   border-color: var(--border-strong);
-  color: var(--text-primary);
+  color:        var(--text-primary);
 }
 .gn-btn-secondary:hover:not(:disabled) {
-  background: var(--bg-hover);
-  border-color: rgba(243, 239, 232, 0.24);
+  background:   var(--bg-hover);
+  border-color: rgba(243, 239, 232, 0.26);
+}
+.gn-btn-secondary:active:not(:disabled) {
+  background: var(--bg-active);
 }
 
+/* Ghost — transparent surface, text-only affordance */
 .gn-btn-ghost {
   background: transparent;
-  color: var(--text-secondary);
+  color:      var(--text-secondary);
 }
 .gn-btn-ghost:hover:not(:disabled) {
   background: var(--bg-hover);
-  color: var(--text-primary);
+  color:      var(--text-primary);
+}
+.gn-btn-ghost:active:not(:disabled) {
+  background: var(--bg-active);
 }
 
+/* Accent outline — indigo border, transparent fill */
+.gn-btn-outline {
+  background:   transparent;
+  border-color: var(--accent-border);
+  color:        var(--accent-text);
+}
+.gn-btn-outline:hover:not(:disabled) {
+  background:   var(--accent-subtle);
+  border-color: var(--accent);
+  color:        var(--accent-ink);
+}
+
+/* Danger — destructive action */
 .gn-btn-danger {
-  background: var(--status-err-bg);
+  background:   var(--status-err-bg);
   border-color: var(--status-err-bdr);
-  color: var(--status-err);
+  color:        var(--status-err);
 }
 .gn-btn-danger:hover:not(:disabled) {
-  background: rgba(248, 113, 113, 0.18);
+  background: rgba(248, 113, 113, 0.20);
 }
 
+
+/* ── 5. Form Controls ───────────────────────────────────────────────────────── */
+
 .gn-input {
-  width: 100%;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
+  width:         100%;
+  background:    var(--bg-elevated);
+  border:        1px solid var(--border-strong);
   border-radius: var(--radius-control);
-  color: var(--text-primary);
-  font-size: 13.5px;
-  padding: 9px 12px;
+  color:         var(--text-primary);
+  font-size:     13.5px;
+  padding:       9px 12px;
   transition:
-    border-color 100ms var(--ease-out),
-    box-shadow 100ms var(--ease-out);
+    border-color var(--duration-base) var(--ease-out),
+    box-shadow   var(--duration-base) var(--ease-out);
 }
 .gn-input::placeholder {
   color: var(--text-muted);
 }
-.gn-input:hover:not(:disabled) {
+.gn-input:hover:not(:disabled, :focus) {
   border-color: rgba(243, 239, 232, 0.26);
 }
 .gn-input:focus {
-  outline: none;
+  outline:      none;
   border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px var(--accent-subtle);
+  box-shadow:   0 0 0 3px var(--accent-subtle);
+}
+.gn-input:disabled {
+  opacity: 0.48;
+  cursor:  not-allowed;
 }
 .gn-input[aria-invalid="true"] {
   border-color: var(--status-err);
-  box-shadow: 0 0 0 3px var(--status-err-bg);
+  box-shadow:   0 0 0 3px var(--status-err-bg);
 }
 
-/* Badges */
-.gn-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 7px;
-  border-radius: var(--radius-badge);
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.35;
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
-  white-space: nowrap;
+
+/* ── 6. Logo Gradient Utilities ─────────────────────────────────────────────── */
+
+/* Solid gradient background */
+.gn-gradient-logo {
+  background: var(--gradient-logo);
 }
+
+/* Gradient-filled text */
+.gn-gradient-text {
+  background:               var(--gradient-logo);
+  -webkit-background-clip:  text;
+  background-clip:          text;
+  -webkit-text-fill-color:  transparent;
+  color:                    transparent;
+}
+
+/* 1px gradient border via CSS mask (no extra wrapper required) */
+.gn-gradient-border {
+  position:      relative;
+  border-radius: var(--radius-panel);
+}
+.gn-gradient-border::before {
+  content:          "";
+  position:         absolute;
+  inset:            0;
+  border-radius:    inherit;
+  padding:          1px;
+  background:       var(--gradient-logo);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite:   exclude;
+  pointer-events:   none;
+}
+
+/* Glowing accent ring — use on featured cards or callouts */
+.gn-glow {
+  box-shadow: var(--shadow-glow);
+}
+
+
+/* ── 7. Badges ──────────────────────────────────────────────────────────────── */
+
+/* Base badge */
+.gn-badge {
+  display:       inline-flex;
+  align-items:   center;
+  gap:           5px;
+  padding:       2px 8px;
+  border-radius: var(--radius-badge);
+  font-size:     11.5px;
+  font-weight:   500;
+  line-height:   1.4;
+  border:        1px solid var(--border-hairline);
+  background:    var(--bg-elevated);
+  color:         var(--text-secondary);
+  white-space:   nowrap;
+}
+
+/* Semantic badge variants */
 .gn-badge-accent {
-  background: var(--accent-subtle);
+  background:   var(--accent-subtle);
   border-color: var(--accent-border);
-  color: var(--accent-text);
+  color:        var(--accent-text);
 }
 .gn-badge-ok {
-  background: var(--status-ok-bg);
+  background:   var(--status-ok-bg);
   border-color: var(--status-ok-bdr);
-  color: var(--status-ok);
+  color:        var(--status-ok);
 }
 .gn-badge-warn {
-  background: var(--status-warn-bg);
+  background:   var(--status-warn-bg);
   border-color: var(--status-warn-bdr);
-  color: var(--status-warn);
+  color:        var(--status-warn);
 }
 .gn-badge-err {
-  background: var(--status-err-bg);
+  background:   var(--status-err-bg);
   border-color: var(--status-err-bdr);
-  color: var(--status-err);
+  color:        var(--status-err);
 }
 
-/* Reputation Track & Fill */
+
+/* ── 8. Reputation Bar ──────────────────────────────────────────────────────── */
+
 .rep-bar-track {
-  width: 100%;
-  height: 5px;
-  background: rgba(243, 239, 232, 0.08);
+  width:         100%;
+  height:        5px;
+  background:    rgba(243, 239, 232, 0.08);
   border-radius: 99px;
-  overflow: hidden;
+  overflow:      hidden;
 }
+
 .rep-bar-fill {
-  height: 100%;
+  height:        100%;
   border-radius: 99px;
-  transition: width 500ms var(--ease-out);
+  transition:    width 500ms var(--ease-out);
 }
-.rep-bar-fill.rep-excellent { background: var(--status-ok); }
-.rep-bar-fill.rep-good      { background: #84CC16; }
-.rep-bar-fill.rep-neutral   { background: var(--accent-text); }
-.rep-bar-fill.rep-poor      { background: #FB923C; }
-.rep-bar-fill.rep-bad       { background: var(--status-err); }
 
-/* Skeletons */
+/* 5-tier colour scale: green → yellow → orange → red */
+.rep-bar-fill.rep-excellent { background: var(--status-ok);  }   /* ≥ 8000 */
+.rep-bar-fill.rep-good      { background: #84CC16; }              /* 6500–7999 */
+.rep-bar-fill.rep-neutral   { background: var(--accent-text); }   /* 4000–6499 */
+.rep-bar-fill.rep-poor      { background: #FB923C; }              /* 2000–3999 */
+.rep-bar-fill.rep-bad       { background: var(--status-err); }    /* < 2000 */
+
+
+/* ── 9. Skeleton Loader ─────────────────────────────────────────────────────── */
+
 @keyframes gn-skeleton-pulse {
-  0%, 100% { opacity: 0.45; }
-  50%      { opacity: 0.85; }
+  0%, 100% { opacity: 0.40; }
+  50%      { opacity: 0.80; }
 }
+
 .gn-skeleton {
-  background: var(--bg-hover);
+  background:    var(--bg-hover);
   border-radius: var(--radius-control);
-  animation: gn-skeleton-pulse 1.5s ease-in-out infinite;
+  animation:     gn-skeleton-pulse 1.6s ease-in-out infinite;
 }
 
-/* Tabular numbers */
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
 
-/* Data Tables */
+/* ── 10. Data Table ─────────────────────────────────────────────────────────── */
+
 .gn-table {
-  width: 100%;
+  width:           100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size:       13px;
 }
+
 .gn-table th {
-  text-align: left;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-muted);
+  text-align:    left;
+  font-size:     11.5px;
+  font-weight:   500;
+  color:         var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  padding: 10px 14px;
+  padding:       10px 14px;
   border-bottom: 1px solid var(--border-hairline);
-  background: var(--bg-elevated);
-  white-space: nowrap;
+  background:    var(--bg-elevated);
+  white-space:   nowrap;
 }
+
 .gn-table td {
-  padding: 12px 14px;
+  padding:       12px 14px;
   border-bottom: 1px solid var(--border-hairline);
-  color: var(--text-primary);
+  color:         var(--text-primary);
   vertical-align: middle;
 }
+
 .gn-table tbody tr:last-child td {
   border-bottom: none;
 }
+
 .gn-table tbody tr {
-  transition: background-color 100ms var(--ease-out);
+  transition: background-color var(--duration-base) var(--ease-out);
 }
+
 .gn-table tbody tr:hover {
   background: rgba(243, 239, 232, 0.025);
 }
 
-/* ── Landing Hero & Motion Choreography ──────────────────────────────────── */
-
-.hero-title-outline {
-  color: transparent;
-  -webkit-text-stroke: 1.25px rgba(243, 239, 232, 0.82);
-  font-weight: 500;
+/* Tabular-figure numbers for numeric columns */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
+
+
+/* ── 11. Motion & Animation ─────────────────────────────────────────────────── */
+
+/* ·· Hero stage — fade + rise on scroll ·· */
 
 .hero-stage {
-  opacity: 0;
-  transform: translateY(12px);
+  opacity:    0;
+  transform:  translateY(14px);
   transition:
-    opacity 360ms var(--ease-out),
-    transform 360ms var(--ease-out);
-  will-change: transform, opacity;
+    opacity   var(--duration-enter) var(--ease-out),
+    transform var(--duration-enter) var(--ease-out);
+  will-change: opacity, transform;
 }
 .hero-stage.is-visible {
-  opacity: 1;
-  transform: translate3d(0, 0, 0);
+  opacity:   1;
+  transform: none;
 }
 
+/* ·· Hero title outline variant ·· */
+
+.hero-title-outline {
+  color:              transparent;
+  -webkit-text-stroke: 1.25px rgba(243, 239, 232, 0.80);
+  font-weight:        500;
+}
+
+/* ·· Rolling word slot ·· */
+
 .roll-slot {
-  display: inline-block;
-  height: 1.1em;
-  overflow: hidden;
+  display:        inline-block;
+  height:         1.1em;
+  overflow:       hidden;
   vertical-align: bottom;
 }
+
 .roll-strip {
-  display: flex;
+  display:        flex;
   flex-direction: column;
-  transition: transform 620ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: transform;
+  transition:     transform 620ms var(--ease-spring);
+  will-change:    transform;
 }
+
 .roll-strip > span {
-  display: block;
-  height: 1.1em;
+  display:     block;
+  height:      1.1em;
   line-height: 1.1em;
 }
 
+/* ·· Live status beacon ·· */
+
 @keyframes gn-beacon-ring {
   0%   { transform: scale(1);   opacity: 0.65; }
-  70%  { transform: scale(2.4); opacity: 0; }
-  100% { transform: scale(2.4); opacity: 0; }
+  70%  { transform: scale(2.6); opacity: 0;    }
+  100% { transform: scale(2.6); opacity: 0;    }
 }
+
 .dot-live {
   position: relative;
 }
 .dot-live::after {
-  content: "";
-  position: absolute;
-  inset: 0;
+  content:       "";
+  position:      absolute;
+  inset:         0;
   border-radius: 50%;
-  background: var(--status-ok);
-  animation: gn-beacon-ring 2.4s var(--ease-out) infinite;
+  background:    var(--status-ok);
+  animation:     gn-beacon-ring 2.4s var(--ease-out) infinite;
 }
 
+/* ·· Flow step — active top-bar sweep ·· */
+
 .flow-step {
-  position: relative;
-  transition: background-color 180ms var(--ease-out);
+  position:   relative;
+  transition: background-color var(--duration-slow) var(--ease-out);
 }
+
 .flow-step::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: var(--accent);
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform 280ms var(--ease-out);
+  content:          "";
+  position:         absolute;
+  top:              0;
+  left:             0;
+  right:            0;
+  height:           2px;
+  background:       var(--gradient-logo);
+  transform:        scaleX(0);
+  transform-origin: left center;
+  transition:       transform var(--duration-slow) var(--ease-out);
 }
+
 .flow-step.is-active {
   background: var(--bg-elevated);
 }
+
 .flow-step.is-active::before {
   transform: scaleX(1);
 }
 
-/* Hover-only micro nudges on pointer devices */
+
+/* ── 12. Responsive Helpers ─────────────────────────────────────────────────── */
+
+/* Arrow micro-nudge — pointer devices only, no jank on touch */
 @media (hover: hover) {
   .gn-btn .gn-arrow {
-    transition: transform 140ms var(--ease-out);
+    display:    inline-block;
+    transition: transform var(--duration-base) var(--ease-out);
   }
   .gn-btn:hover .gn-arrow {
     transform: translateX(3px);
   }
 }
 
-/* Safe area support for mobile */
+/* Safe area inset for iOS home indicator / notch */
 @supports (padding: env(safe-area-inset-bottom)) {
-  .safe-area-inset { padding-bottom: env(safe-area-inset-bottom); }
+  .safe-area-inset {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
 }
 
-/* Reduced Motion */
+
+/* ── 13. Accessibility — Reduced Motion ─────────────────────────────────────── */
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
-    scroll-behavior: auto !important;
+  *,
+  *::before,
+  *::after {
+    animation-duration:        0.001ms !important;
+    animation-iteration-count: 1       !important;
+    transition-duration:       0.001ms !important;
+    scroll-behavior:           auto    !important;
   }
+
+  /* Ensure stage content is visible without animation */
   .hero-stage {
-    opacity: 1 !important;
+    opacity:   1 !important;
     transform: none !important;
   }
+
+  /* Remove animated beacon ring */
   .dot-live::after {
     display: none !important;
+  }
+
+  /* Snap flow-step bar to final state */
+  .flow-step::before {
+    transition: none !important;
   }
 }
