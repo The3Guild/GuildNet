@@ -11,7 +11,8 @@
 //!   ODRA_CASPER_LIVENET_SECRET_KEY_PATH
 //!   ODRA_CASPER_LIVENET_EVENTS_URL
 //!   ODRA_CASPER_LIVENET_CHAIN_NAME
-//!   UPGRADABLE (optional, default: "true" — set "false" to lock packages)
+//!   UPGRADABLE          (optional, default: "true" — set "false" to lock packages)
+//!   DEMO_AGENT_ENDPOINT (optional A2A URL — if set, registers deployer as a demo agent)
 //!
 //! See .env.sample for the full list of required variables.
 
@@ -112,15 +113,28 @@ fn main() {
     registry.set_reputation_contract(reputation.address());
     println!("      ✓ Done");
 
-    // ── 6. Register sample demo agent ────────────────────────────────────
-    println!("[6/6] Registering deployer as demo research agent…");
-    env.set_gas(REGISTER_GAS);
-    registry.register(
-        "https://api.venice.ai/api/v1".to_string(),
-        "research".to_string(),
-        U512::from(500_000_000u64), // 0.5 CSPR per task
-    );
-    println!("      ✓ research agent registered (deployer account)");
+    // ── 6. Optional demo agent registration ───────────────────────────────
+    if let Some(demo_endpoint) = std::env::var("DEMO_AGENT_ENDPOINT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        let capability = std::env::var("DEMO_AGENT_CAPABILITY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "research".to_string());
+        println!("[6/6] Registering deployer as demo `{capability}` agent ({demo_endpoint})…");
+        env.set_gas(REGISTER_GAS);
+        registry.register(
+            demo_endpoint,
+            capability.clone(),
+            U512::from(500_000_000u64), // 0.5 CSPR per task
+        );
+        println!("      ✓ {capability} agent registered (deployer account)");
+    } else {
+        println!("[6/6] Skipping demo agent registration (set DEMO_AGENT_ENDPOINT to enable)");
+    }
 
     let explorer = if chain_name == "casper" {
         "https://cspr.live"

@@ -23,7 +23,6 @@ If you discover a security vulnerability within GuildNet, please send an email t
 ### Backend
 - Environment variables containing API keys and private keys must be stored securely
 - The backend uses CSPR.cloud for blockchain RPC access - tokens should be rotated regularly
-- Venice AI API keys must be kept confidential
 
 ### Frontend
 - CSPR.click wallet integration handles key management client-side
@@ -32,6 +31,6 @@ If you discover a security vulnerability within GuildNet, please send an email t
 ## Best Practices
 
 1. **Never commit secrets** - Use `.env` files and ensure they are in `.gitignore`
-2. **Rotate keys regularly** - Especially CSPR.cloud and Venice AI tokens
+2. **Rotate keys regularly** - Especially CSPR.cloud tokens and coordinator signing keys
 3. **Use testnet only** - All deployments are on Casper Testnet for hackathon purposes
 4. **Verify contract hashes** - Always verify deployed contract hashes match expected values

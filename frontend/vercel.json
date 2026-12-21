@@ -1,5 +1,18 @@
 {
   "framework": "nextjs",
   "buildCommand": "npm run build",
-  "outputDirectory": ".next"
+  "outputDirectory": ".next",
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "guildnet.vercel.app"
+        }
+      ],
+      "destination": "https://guildnet.site/:path*",
+      "permanent": true
+    }
+  ]
 }

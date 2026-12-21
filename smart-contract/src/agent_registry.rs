@@ -1,6 +1,6 @@
 //! AgentRegistry — on-chain directory of AI agents, capabilities, and pricing.
 //!
-//! Agents self-register with an endpoint (Venice AI URL), a capability string
+//! Agents self-register with an A2A endpoint URL, a capability string
 //! ("research" | "risk" | "oracle" | "report" | "coding" | "design" | …),
 //! and a price per task in motes (1 CSPR = 1_000_000_000 motes).
 //!
@@ -17,7 +17,7 @@ use odra::casper_types::U512;
 
 #[odra::odra_type]
 pub struct AgentRecord {
-    /// Venice AI URL or external agent endpoint
+    /// External A2A agent endpoint URL
     pub endpoint: String,
     /// Capability key: "research" | "risk" | "oracle" | "report" | "coding" | …
     pub capability: String,

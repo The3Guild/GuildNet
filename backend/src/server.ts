@@ -46,8 +46,8 @@ import {
 export const app = express();
 app.use(cors({
   origin: process.env.ALLOWED_ORIGIN
-    ? process.env.ALLOWED_ORIGIN.split(",")
-    : ["https://guildnet.vercel.app", "http://localhost:3001", "http://localhost:3000"],
+    ? process.env.ALLOWED_ORIGIN.split(",").map((o) => o.trim()).filter(Boolean)
+    : ["https://guildnet.site", "https://www.guildnet.site", "http://localhost:3001", "http://localhost:3000"],
   methods: ["GET", "POST"],
 }));
 app.use(express.json({ limit: "2mb" }));

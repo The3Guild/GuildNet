@@ -18,7 +18,7 @@ services:
       - key: DB_PATH
         value: /var/data/guildnet.db
       - key: ALLOWED_ORIGIN
-        value: https://guildnet.vercel.app
+        value: https://guildnet.site,https://www.guildnet.site
       - key: CASPER_NODE_RPC
         value: https://node.testnet.casper.network/rpc
       - key: CASPER_CHAIN_NAME
@@ -37,8 +37,7 @@ services:
         sync: false
       - key: CSPR_CLOUD_BASE_URL
         value: https://api.cspr.cloud
-      - key: VENICE_API_KEY
-        sync: false      - key: X402_FACILITATOR_URL
+      - key: X402_FACILITATOR_URL
         value: https://x402-facilitator.cspr.cloud
       - key: X402_ASSET_PACKAGE
         value: 3d80df21ba4ee4d66a2a1f60c32570dd5685e4b279f6538162a5fd1314847c1e
