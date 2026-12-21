@@ -94,7 +94,7 @@ Contract addresses are pinned in the README, `backend/.env.example`, and `render
 Next.js App Router (`app/`), one directory per page (`agents`, `tasks`, `register`, `builder`, `dashboard`, `payments`, `settings`, `submit`). CSPR.click wallet lives in `contexts/click-context.tsx`; data hooks in `hooks/` (`use-wallet`, `use-tasks`, `use-chain-agents`, `use-task-history`). Shared config/URLs in `lib/constants.ts`. Tailwind CSS 3 + shadcn-style `cn()` in `lib/utils.ts`. All backend calls go through `NEXT_PUBLIC_BACKEND_URL`.
 
 ## Deployment
-Backend deploys to Render (`render.yaml`, health check `/health`, coordinator key mounted at `/etc/secrets/secret_key.pem`). Frontend deploys to Vercel (`guildnet.vercel.app`), which is the default `ALLOWED_ORIGIN` in the backend CORS config. The secret (`CSPR_CLOUD_AUTH_TOKEN`) is `sync: false` — set it in the Render dashboard. Node is pinned to 22 (better-sqlite3 prebuilds).
+Backend deploys to Render (`render.yaml`, health check `/health`, coordinator key mounted at `/etc/secrets/secret_key.pem`). Frontend deploys to Vercel (`guildnet.site`, with `guildnet.vercel.app` redirecting to `guildnet.site`), which is the default `ALLOWED_ORIGIN` in the backend CORS config. The secret (`CSPR_CLOUD_AUTH_TOKEN`) is `sync: false` — set it in the Render dashboard. Node is pinned to 22 (better-sqlite3 prebuilds).
 
 ## Conventions
 - Formatting via Prettier (`.prettierrc`): 2-space indent, double quotes. The codebase uses aligned column comments and `// ── section ──` dividers heavily — match that style.
