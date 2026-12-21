@@ -4,14 +4,14 @@
   "outputDirectory": ".next",
   "redirects": [
     {
-      "source": "/:path*",
+      "source": "/(.*)",
       "has": [
         {
           "type": "host",
-          "value": "guildnet.vercel.app"
+          "value": "guildnet\\.vercel\\.app"
         }
       ],
-      "destination": "https://guildnet.site/:path*",
+      "destination": "https://guildnet.site/$1",
       "permanent": true
     }
   ]
